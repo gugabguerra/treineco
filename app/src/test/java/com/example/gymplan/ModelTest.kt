@@ -6,36 +6,60 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 class ModelTest {
-    private val ex = Exercise(1, "Leg press", 4, "10", 80.0, "Seat 5", "Back pad 2")
+    private val ex = Exercise(1, "Leg press", 4, "10", "80", "Seat 5", "Back pad 2")
 
     @Test
     fun weightChangesAreLogged() {
         var d = Data().upsertPlan(Plan(10, "A"))
         d = d.upsertExercise(10, ex, now = 100)
         d = d.upsertExercise(10, ex.copy(sets = 3), now = 200)   // same weight: no log
-        d = d.upsertExercise(10, ex.copy(weight = 90.0), now = 300)
+        d = d.upsertExercise(10, ex.copy(weight = "90"), now = 300)
         assertEquals(listOf(WeightEntry(100, 80.0), WeightEntry(300, 90.0)), d.history[1])
         assertEquals(1, d.plans[0].exercises.size)
         assertEquals(emptyMap<Long, List<WeightEntry>>(), d.deletePlan(10).history)
     }
 
     @Test
-    fun ticksClearTogether24hAfterTheLastOne() {
+    fun leadingNumberComesFromTheStartOfTheWeight() {
+        assertEquals(3.75, leadingNum("3,75 PWR")!!, 0.0)
+        assertEquals(3.75, leadingNum("3.75 PWR")!!, 0.0)
+        assertEquals(12.0, leadingNum(" 12")!!, 0.0)
+        assertNull(leadingNum("PWR"))
+        assertNull(leadingNum("+"))
+        assertNull(leadingNum(""))
+    }
+
+    @Test
+    fun ticksClearTogetherAfterTheConfiguredWindow() {
         val a = ex.copy(id = 1); val b = ex.copy(id = 2)
-        var d = Data().upsertPlan(Plan(10, "A", listOf(a, b))).toggleDone(1, now = 0)
-        d = d.toggleDone(2, now = 10 * 3_600_000L)                     // ticked 10 h later
-        assertEquals(true, d.isDone(1, now = DAY_MS + 1))               // 24 h counts from the last tick
-        assertEquals(false, d.isDone(1, now = 34 * 3_600_000L))
-        assertEquals(false, d.isDone(2, now = 34 * 3_600_000L))
-        assertEquals(emptyMap<Long, Long>(), d.expireDone(now = 34 * 3_600_000L).done)
-        assertSame(d, d.expireDone(now = DAY_MS))                       // nothing stale: same instance
+        var d = Data(tickHours = 6).upsertPlan(Plan(10, "A", listOf(a, b))).toggleDone(1, now = 0)
+        d = d.toggleDone(2, now = 5 * 3_600_000L)                      // ticked 5 h later
+        assertEquals(true, d.isDone(1, now = 10 * 3_600_000L))         // 5 h after the last tick
+        assertEquals(false, d.isDone(1, now = 12 * 3_600_000L))        // 7 h after the last tick
+        assertEquals(false, d.isDone(2, now = 12 * 3_600_000L))
+        assertEquals(emptyMap<Long, Long>(), d.expireDone(now = 12 * 3_600_000L).done)
+        assertSame(d, d.expireDone(now = 10 * 3_600_000L))             // nothing stale: same instance
         // ticking a stale plan starts over instead of reviving the old ticks
         val next = d.toggleDone(2, now = 50 * 3_600_000L)
         assertEquals(false, next.isDone(1, now = 50 * 3_600_000L))
         assertEquals(true, next.isDone(2, now = 50 * 3_600_000L))
-        assertEquals(false, d.toggleDone(2, now = 11 * 3_600_000L).isDone(2, now = 11 * 3_600_000L))
-        assertEquals(mapOf(2L to 10 * 3_600_000L), d.deleteExercise(10, 1).done)
-        assertEquals(false, d.clearDone(listOf(1L)).isDone(1, now = 11 * 3_600_000L))
+        assertEquals(false, d.toggleDone(2, now = 10 * 3_600_000L).isDone(2, now = 10 * 3_600_000L))
+        assertEquals(mapOf(2L to 5 * 3_600_000L), d.deleteExercise(10, 1).done)
+        assertEquals(false, d.clearDone(listOf(1L)).isDone(1, now = 10 * 3_600_000L))
+    }
+
+    @Test
+    fun weightsSplitDetectsVariedPerSetWeights() {
+        assertEquals(false, ex.copy(id = 1).weightsSplit())
+        assertEquals(false, ex.copy(id = 1, weightsPerSet = listOf("20", "20", "20")).weightsSplit())
+        assertEquals(true, ex.copy(id = 1, weightsPerSet = listOf("20", "20", "22.5")).weightsSplit())
+        assertEquals(true, ex.copy(id = 1, weightsPerSet = listOf("3,75", "3,75 PWR", "5")).weightsSplit())
+    }
+
+    @Test
+    fun tickHoursRoundTripAndDefault() {
+        assertEquals(12, parseData(Data(tickHours = 12).toJson()).tickHours)
+        assertEquals(DEFAULT_TICK_HOURS, parseData("""{"plans":[]}""").tickHours)
     }
 
     @Test
@@ -48,11 +72,11 @@ class ModelTest {
     @Test
     fun newStrengthExerciseSetsDefaults() {
         var d = Data().upsertPlan(Plan(10, "A")).upsertExercise(10, ex)
-        assertEquals(ExerciseDefaults(4, "10", 80.0), d.defaults)
-        d = d.upsertExercise(10, ex.copy(weight = 90.0))                // editing keeps them
-        assertEquals(ExerciseDefaults(4, "10", 80.0), d.defaults)
-        d = d.upsertExercise(10, Exercise(2, "Bike", 1, "", 0.0, "", "", cardio = true, minutes = 20))
-        assertEquals(ExerciseDefaults(4, "10", 80.0), d.defaults)       // cardio keeps them
+        assertEquals(ExerciseDefaults(4, "10", "80"), d.defaults)
+        d = d.upsertExercise(10, ex.copy(weight = "90"))                // editing keeps them
+        assertEquals(ExerciseDefaults(4, "10", "80"), d.defaults)
+        d = d.upsertExercise(10, Exercise(2, "Bike", 1, "", "", "", "", cardio = true, minutes = 20))
+        assertEquals(ExerciseDefaults(4, "10", "80"), d.defaults)       // cardio keeps them
     }
 
     @Test
@@ -81,7 +105,7 @@ class ModelTest {
 
     @Test
     fun cardioTracksMinutes() {
-        val bike = Exercise(2, "Bike", 1, "", 0.0, "Seat 7", "", cardio = true, minutes = 20, intensity = "Level 8")
+        val bike = Exercise(2, "Bike", 1, "", "", "Seat 7", "", cardio = true, minutes = 20, intensity = "Level 8")
         var d = Data().upsertPlan(Plan(10, "A")).upsertExercise(10, bike, now = 100)
         d = d.upsertExercise(10, bike.copy(minutes = 30), now = 200)
         assertEquals(listOf(WeightEntry(100, 20.0), WeightEntry(200, 30.0)), d.history[2])
@@ -100,13 +124,32 @@ class ModelTest {
     @Test
     fun perSetRepsAndWeightsRoundTrip() {
         val split = ex.copy(
-            sets = 3, reps = "12", weight = 70.0,
-            repsPerSet = listOf(12, 10, 8), weightsPerSet = listOf(70.0, 80.0, 75.0),
+            sets = 3, reps = "12", weight = "70",
+            repsPerSet = listOf(12, 10, 8), weightsPerSet = listOf("70", "80", "75"),
         )
         val d = Data().upsertPlan(Plan(10, "A")).upsertExercise(10, split, now = 100)
         assertEquals(split, parseData(d.toJson()).plans[0].exercises[0])
         assertEquals(80.0, split.tracked, 0.0)                     // heaviest set is tracked
-        assertEquals(ExerciseDefaults(3, "12", 80.0), d.defaults)
+        assertEquals(ExerciseDefaults(3, "12", "70"), d.defaults)  // pre-fills the weight as typed
+    }
+
+    @Test
+    fun textWeightsRoundTripAndTrackTheirLeadingNumber() {
+        val pwr = ex.copy(
+            sets = 3, weight = "3,75",
+            weightsPerSet = listOf("3,75", "3,75 PWR", "5"),
+        )
+        val d = Data().upsertPlan(Plan(10, "A")).upsertExercise(10, pwr, now = 100)
+        assertEquals(pwr, parseData(d.toJson()).plans[0].exercises[0])
+        assertEquals(5.0, pwr.tracked, 0.0)                        // "PWR" counts by its leading 3,75; 5 is heaviest
+        assertEquals(listOf(WeightEntry(100, 5.0)), d.history[1])
+    }
+
+    @Test
+    fun allTextWeightsHaveNoTrackedNumber() {
+        val pwr = ex.copy(sets = 2, weight = "PWR", weightsPerSet = listOf("PWR", "+"))
+        assertEquals(0.0, pwr.tracked, 0.0)
+        assertEquals(true, pwr.hasLoad)                            // still worth showing on the card
     }
 
     @Test
@@ -118,10 +161,19 @@ class ModelTest {
 
     @Test
     fun cardWeightsShowsVariationsAndTruncatesAboveThree() {
-        assertEquals(null, ex.copy(sets = 3, weightsPerSet = listOf(70.0, 70.0, 70.0)).cardWeights())
-        assertEquals("70 / 65 / 60", ex.copy(sets = 3, weightsPerSet = listOf(70.0, 65.0, 60.0)).cardWeights())
+        assertEquals(null, ex.copy(sets = 3, weightsPerSet = listOf("70", "70", "70")).cardWeights())
+        assertEquals("70 / 65 / 60", ex.copy(sets = 3, weightsPerSet = listOf("70", "65", "60")).cardWeights())
         assertEquals("70 / 65 / 60 / ...",
-            ex.copy(sets = 4, weightsPerSet = listOf(70.0, 65.0, 60.0, 55.0)).cardWeights())
+            ex.copy(sets = 4, weightsPerSet = listOf("70", "65", "60", "55")).cardWeights())
+    }
+
+    @Test
+    fun summariesKeepRepeatedSets() {
+        // 6 / 6 / 8 must not collapse to 6 / 8: the repeat is part of the prescription.
+        assertEquals("6 / 6 / 8",
+            ex.copy(sets = 3, weightsPerSet = listOf("6", "6", "8")).cardWeights())
+        assertEquals("12 / 12 / 10", ex.copy(sets = 3, reps = "12", repsPerSet = listOf(12, 12, 10)).cardReps())
+        assertEquals("10 / 10 / 8", summary(listOf("10", "10", "8")))
     }
 
     @Test
@@ -146,8 +198,18 @@ class ModelTest {
     fun legacyExerciseWithoutBreakdownLoads() {
         val json = """{"plans":[{"id":10,"name":"A","exercises":[{"id":1,"name":"Leg press","sets":4,"reps":"8-12","weight":80,"seat":"Seat 5","notes":""}]}]}"""
         val e = parseData(json).plans[0].exercises[0]
+        assertEquals("80", e.weight)                               // the old numeric weight reads as text
         assertEquals(emptyList<Int>(), e.repsPerSet)
-        assertEquals(emptyList<Double>(), e.weightsPerSet)
+        assertEquals(emptyList<String>(), e.weightsPerSet)
+        assertEquals(80.0, e.tracked, 0.0)
+    }
+
+    @Test
+    fun legacyNumericPerSetWeightsLoad() {
+        val json = """{"plans":[{"id":10,"name":"A","exercises":[{"id":1,"name":"Leg press","sets":3,"reps":"10",
+            "weight":70.5,"seat":"","notes":"","weightsPerSet":[70.5,80,80.0]}]}]}"""
+        val e = parseData(json).plans[0].exercises[0]
+        assertEquals(listOf("70.5", "80", "80"), e.weightsPerSet)  // numbers keep their value, no rounding
         assertEquals(80.0, e.tracked, 0.0)
     }
 
@@ -158,7 +220,7 @@ class ModelTest {
             .upsertExercise(10, ex, now = 100)
             .copy(body = listOf(WeightEntry(5, 82.5)))
             .toggleDone(1, now = 1_700_000_000_000L)
-            .upsertExercise(10, Exercise(2, "Treadmill", 1, "", 0.0, "", "", true, 25, "8 km/h, 3%"), now = 100)
+            .upsertExercise(10, Exercise(2, "Treadmill", 1, "", "", "", "", true, 25, "8 km/h, 3%"), now = 100)
         assertEquals(d, parseData(d.toJson()))
     }
 

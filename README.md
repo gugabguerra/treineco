@@ -1,7 +1,7 @@
 # <img src="app/src/main/ic_launcher-playstore.png" width="48" alt="" align="absmiddle"> Treineco
 
 Treineco is a small Android app for keeping your gym training plans on your phone: every exercise
-with its sets, reps, weight, seat position and machine adjustments, so you stop relying on paper
+with its sets, reps, weight, machine adjustment and other notes, so you stop relying on paper
 cards, notes apps or memory between sessions. It also tracks how your working weights and your
 body weight change over time.
 
@@ -43,25 +43,32 @@ Click a screen to open it full size. Single screens are in
   top of the home screen; each card shows the current session's progress (`done / total`).
   Long-press a plan card to sort the plans, clone the plan (exercises included), rename or delete
   it.
-- Strength exercises store sets and reps picked with scrolling number wheels, weight in kg, seat
-  adjustment and other adjustments / notes.
+- Strength exercises store sets and reps picked with scrolling number wheels, weight in kg (or a
+  machine label like `PWR` when there is no clear load), the machine adjustment and other notes.
 - With more than one set, tap the arrow icon beside the Reps or Weight label (down to split, up to
   join) to set different reps or a different weight per set. Per-set cells sit in one row up to
   six sets, then wrap into rows of four.
 - The training list shows the weight with its unit, and sets × reps below it. Varying reps and
-  weights per set show the first three values, then `...`; open the exercise for the full list.
+  weights per set show every value — repeats included — the first three and then `...`.
+- The exercise screen lists each set in a REPS / WEIGHT table when per-set weights differ; with
+  uniform weights it shows the working weight plus a `3 sets · 10 / 10 / 8 reps` line. Machine
+  adjustments and notes are labelled fields, hidden while both are empty.
 - Cardio exercises (treadmill, bike, …) store duration in minutes, speed / incline / level and
   notes.
 - A new exercise starts with the sets, reps and weight of the last strength exercise you added.
-- Drag the handle on the left of an exercise card to reorder the plan; long-press a card to edit,
-  clone, clone to another plan or delete the exercise. Clones start their own weight history.
-- Decimal values accept both comma and dot (`42,5` or `42.5`).
+- Hold the handle on the left of an exercise card, then drag, to reorder the plan; long-press a
+  card to edit, clone, clone to another plan or delete the exercise. Clones start their own weight
+  history.
+- Decimal values accept both comma and dot (`42,5` or `42.5`). Weights may also be free text
+  (`3,75 PWR`, `+`); the evolution chart follows the leading number of each set, so text-only
+  weights have no chart.
 
 **Workout**
 
 - Tick an exercise off with the circle on its card or the *Mark complete* button; the plan shows
-  `done / total`. A plan's ticks clear automatically 24 h after its last tick, or tap *Clear* to
-  reset them right away.
+  `done / total`. A plan's ticks clear automatically once its last tick is older than the
+  auto-clear window (6 h by default; 3/6/12/24 h in Settings), or tap *Clear* to reset them right
+  away.
 - A strength exercise with no weight (0 kg) shows no weight on the training list or its screen.
 
 **Progress**

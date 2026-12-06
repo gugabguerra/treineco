@@ -27,7 +27,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -182,10 +182,14 @@ fun fmt(d: Double) = if (d % 1.0 == 0.0) d.toLong().toString() else "%.1f".forma
 fun fmtDate(t: Long): String = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(t))
 fun parseNum(s: String) = s.trim().replace(',', '.').toDoubleOrNull()
 
-/** Distinct values of a per-set breakdown, in order: 10, 10, 8 reads "10 / 8". */
-fun summary(values: List<String>) = values.distinct().joinToString(" / ")
-fun Exercise.repsSummary() = summary(if (repsPerSet.isEmpty()) listOf(reps) else repsPerSet.map { it.toString() })
-fun Exercise.weightsSummary() = summary(weightsPerSet.map(::fmt))
+/** Values of a per-set breakdown, in order: 10, 10, 8 reads "10 / 10 / 8". */
+fun summary(values: List<String>) = values.joinToString(" / ")
+fun Exercise.repsSummary(): String {
+    val values = if (repsPerSet.isEmpty()) listOf(reps) else repsPerSet.map { it.toString() }
+    // Repeats only matter when sets differ; "3 × 10" already says three sets of ten.
+    return if (values.distinct().size <= 1) values.first() else summary(values)
+}
+
 
 // ---------- Navigation ----------
 
@@ -198,7 +202,7 @@ fun App(store: Store) {
     val plan = plans.find { it.id == planId } ?: plans.firstOrNull()
     val ex = plan?.exercises?.find { it.id == exId }
     val now = rememberNow()
-    // Persist the 24 h expiry of ticks; writes only when some plan's ticks actually expired.
+    // Persist the tick expiry (window in Settings); writes only when some plan's ticks expired.
     LaunchedEffect(now) { if (store.data.expireDone(now) !== store.data) store.update { it.expireDone(now) } }
     BackHandler(enabled = ex != null) { exId = null }
     if (plan != null && ex != null) ExerciseScreen(store, plan, ex, now, onBack = { exId = null })
@@ -343,29 +347,32 @@ fun PlansTab(store: Store, plan: Plan?, now: Long, onSelectPlan: (Long) -> Unit,
                     scaleX = 1.03f
                     scaleY = 1.03f
                 } else Modifier.animateItem(),
-                handle = Modifier.pointerInput(e.id) {
-                    detectDragGestures(
-                        onDragStart = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            dragId = e.id
-                            dragY = 0f
-                        },
-                        onDragEnd = {
-                            store.update { it.reorderExercises(plan.id, order.map { x -> x.id }) }
-                            dragId = null
-                            dragY = 0f
-                        },
-                        onDragCancel = {
-                            order = plan.exercises
-                            dragId = null
-                            dragY = 0f
-                        },
-                        onDrag = { change, amount ->
-                            change.consume()
-                            drag(amount.y)
-                        },
-                    )
-                },
+                handle = Modifier
+                    .pointerInput(e.id) {
+                        // Drag only after holding the handle: a swipe over it scrolls the list instead
+                        // of reordering by accident.
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                dragId = e.id
+                                dragY = 0f
+                            },
+                            onDragEnd = {
+                                store.update { it.reorderExercises(plan.id, order.map { x -> x.id }) }
+                                dragId = null
+                                dragY = 0f
+                            },
+                            onDragCancel = {
+                                order = plan.exercises
+                                dragId = null
+                                dragY = 0f
+                            },
+                            onDrag = { change, amount ->
+                                change.consume()
+                                drag(amount.y)
+                            },
+                        )
+                    },
                 onToggle = { store.update { it.toggleDone(e.id) } },
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -420,41 +427,48 @@ fun ExerciseCard(
 ) = GlassCard(
     modifier.padding(horizontal = 20.dp).fillMaxWidth().alpha(if (done) 0.6f else 1f),
     // End padding is 8dp: the check's 48dp touch area puts its visible ring 16dp from the edge.
-    onClick = onClick, onLongClick = onLongClick, padding = PaddingValues(start = 4.dp, top = 16.dp, end = 8.dp, bottom = 16.dp),
+    padding = PaddingValues(start = 4.dp, top = 16.dp, end = 8.dp, bottom = 16.dp),
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(handle.size(width = 36.dp, height = 48.dp), contentAlignment = Alignment.Center) {
             Icon(ImageVector.vectorResource(R.drawable.ic_drag), stringResource(R.string.drag_to_reorder), tint = Muted)
         }
-        Column(Modifier.weight(1f)) {
-            Text(e.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val subtitle = listOfNotNull(
-                if (e.cardio) e.intensity.ifBlank { stringResource(R.string.cardio) } else null,
-                e.seat.takeIf { !e.cardio && it.isNotBlank() }?.let { stringResource(R.string.seat_value, it) },
-            ).joinToString("  ·  ")
-            if (subtitle.isNotEmpty()) Text(
-                subtitle,
-                style = MaterialTheme.typography.bodyMedium, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-        }
-        // Strength: sets × reps sit beside the weight. A bodyweight exercise has no load to show,
-        // so its 0 kg column is omitted; cardio shows its duration.
-        val showWeight = e.cardio || e.tracked > 0.0
-        if (!e.cardio || showWeight) Column(horizontalAlignment = Alignment.Start) {
-            if (showWeight) Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                val varied = if (e.cardio) null else e.cardWeights()
-                if (varied != null) Text(varied, Modifier.widthIn(max = 150.dp), style = MaterialTheme.typography.titleMedium,
-                    color = Accent, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                else Text(fmt(e.tracked), style = MaterialTheme.typography.titleLarge.copy(
-                    fontSize = MaterialTheme.typography.titleLarge.fontSize * 0.85f),
-                    color = Accent, fontWeight = FontWeight.Bold)
-                Text(e.unit, style = MaterialTheme.typography.labelSmall, color = Muted)
+        // Tap and long-press live right of the handle: the handle's drag-after-long-press would
+        // otherwise race the card's long-press menu over the same pointer stream.
+        Row(Modifier.weight(1f).combinedClickable(onLongClick = onLongClick, onClick = onClick)) {
+            Column(Modifier.weight(1f)) {
+                Text(e.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val subtitle = listOfNotNull(
+                    if (e.cardio) e.intensity.ifBlank { stringResource(R.string.cardio) } else null,
+                    e.seat.takeIf { !e.cardio && it.isNotBlank() },
+                ).joinToString("  ·  ")
+                if (subtitle.isNotEmpty()) Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodyMedium, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
             }
-            if (!e.cardio) Text(e.cardReps(), Modifier.widthIn(max = 150.dp), style = MaterialTheme.typography.bodyMedium,
-                color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // Strength: sets × reps sit beside the weight. A bodyweight exercise has no load to show,
+            // so its empty column is omitted; cardio shows its duration. Text loads like "PWR" show as typed.
+            val showWeight = e.cardio || e.hasLoad
+            if (!e.cardio || showWeight) Column(horizontalAlignment = Alignment.Start) {
+                if (showWeight) Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val varied = if (e.cardio) null else e.cardWeights()
+                    if (varied != null) Text(varied, Modifier.widthIn(max = 150.dp), style = MaterialTheme.typography.titleMedium,
+                        color = Accent, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    else if (e.tracked > 0.0) Text(fmt(e.tracked), style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = MaterialTheme.typography.titleLarge.fontSize * 0.85f),
+                        color = Accent, fontWeight = FontWeight.Bold)
+                    else Text(e.weight.trim(), Modifier.widthIn(max = 150.dp), style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = MaterialTheme.typography.titleLarge.fontSize * 0.85f),
+                        color = Accent, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(e.unit, style = MaterialTheme.typography.labelSmall, color = Muted)
+                }
+                if (!e.cardio) Text(e.cardReps(), Modifier.widthIn(max = 150.dp), style = MaterialTheme.typography.bodyMedium,
+                    color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            CheckCircle(done, e.name, onToggle)
         }
-        CheckCircle(done, e.name, onToggle)
     }
     menu() // popup anchored to the card
 }
@@ -550,6 +564,25 @@ fun SettingsTab(store: Store) {
                 }
             }
         }
+        item { SectionLabel(stringResource(R.string.auto_clear_checks)) }
+        item {
+            GlassCard(Modifier.padding(horizontal = 20.dp).fillMaxWidth(), padding = PaddingValues(vertical = 4.dp)) {
+                TICK_HOURS_OPTIONS.forEachIndexed { i, h ->
+                    if (i > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = GlassBorder)
+                    Row(
+                        Modifier.fillMaxWidth().selectable(h == store.data.tickHours, role = Role.RadioButton) {
+                            store.update { it.copy(tickHours = h) }
+                        }.padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(stringResource(R.string.tick_hours_fmt, h), Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (h == store.data.tickHours) Accent else Ink)
+                        if (h == store.data.tickHours) Icon(ImageVector.vectorResource(R.drawable.ic_check), null, tint = Accent)
+                    }
+                }
+            }
+        }
         item { SectionLabel(stringResource(R.string.data)) }
         item {
             GlassCard(Modifier.padding(horizontal = 20.dp).fillMaxWidth(), padding = PaddingValues(vertical = 4.dp)) {
@@ -634,33 +667,49 @@ fun ExerciseScreen(store: Store, plan: Plan, ex: Exercise, now: Long, onBack: ()
         }
         item {
             GlassCard(Modifier.padding(horizontal = 20.dp).fillMaxWidth()) {
-                // A bodyweight exercise has no load to show: omit the 0 kg line instead.
-                if (ex.cardio || ex.tracked > 0.0) {
-                    Text(stringResource(if (ex.cardio) R.string.duration else R.string.working_weight), color = Muted,
-                        style = MaterialTheme.typography.labelLarge)
-                    BigWeight(ex.tracked, ex.unit)
-                    Spacer(Modifier.height(12.dp))
-                }
-                // Pills wrap onto a new line instead of squeezing the long weight summary into a column.
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (ex.cardio) Pill(ex.intensity.ifBlank { stringResource(R.string.cardio) })
-                    else {
-                        Pill(pluralStringResource(R.plurals.sets_count, ex.sets, ex.sets))
-                        Pill(stringResource(R.string.reps_value, ex.repsSummary()))
-                        if (ex.tracked > 0.0 && ex.weightsPerSet.distinct().size > 1) {
-                            Pill(stringResource(R.string.weight_value, ex.weightsSummary()))
+                when {
+                    ex.cardio -> {
+                        Text(stringResource(R.string.duration), color = Muted,
+                            style = MaterialTheme.typography.labelLarge)
+                        BigWeight(ex.tracked, ex.unit)
+                        if (ex.intensity.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(ex.intensity, color = Muted, style = MaterialTheme.typography.bodyMedium)
                         }
+                    }
+                    // Split weights read best as a table; uniform sets keep the hero number and a
+                    // "3 sets · 10 / 10 / 8 reps" line (bodyweight exercises have no hero).
+                    ex.weightsSplit() -> SetsTable(ex)
+                    else -> {
+                        if (ex.hasLoad) {
+                            Text(stringResource(R.string.working_weight), color = Muted,
+                                style = MaterialTheme.typography.labelLarge)
+                            if (ex.tracked > 0.0) BigWeight(ex.tracked, ex.unit)
+                            else Text(ex.weight.trim(), style = MaterialTheme.typography.displayMedium,
+                                color = Accent, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(12.dp))
+                        }
+                        Text(
+                            "${pluralStringResource(R.plurals.sets_count, ex.sets, ex.sets)} · " +
+                                stringResource(R.string.reps_value, ex.repsSummary()),
+                            color = Muted, style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
                 }
             }
         }
         item {
-            GlassCard(Modifier.padding(horizontal = 20.dp).fillMaxWidth()) {
-                if (!ex.cardio) {
-                    InfoRow(stringResource(R.string.seat), ex.seat)
-                    HorizontalDivider(Modifier.padding(vertical = 12.dp), color = GlassBorder)
+            // Adjustments first, notes second; blank fields are skipped and the card hides when
+            // both are empty.
+            val rows = buildList {
+                if (!ex.cardio && ex.seat.isNotBlank()) add(stringResource(R.string.adjustments) to ex.seat)
+                if (ex.notes.isNotBlank()) add(stringResource(R.string.other_adjustments) to ex.notes)
+            }
+            if (rows.isNotEmpty()) GlassCard(Modifier.padding(horizontal = 20.dp).fillMaxWidth()) {
+                rows.forEachIndexed { i, (label, value) ->
+                    if (i > 0) HorizontalDivider(Modifier.padding(vertical = 12.dp), color = GlassBorder)
+                    InfoRow(label, value)
                 }
-                InfoRow(stringResource(R.string.adjustments), ex.notes)
             }
         }
         item {
@@ -681,7 +730,7 @@ fun ExerciseScreen(store: Store, plan: Plan, ex: Exercise, now: Long, onBack: ()
                 shape = RoundedCornerShape(16.dp),
             ) { Text(stringResource(if (ex.cardio) R.string.update_duration else R.string.update_weight)) }
         }
-        item { ChartCard(history, ex.unit) }
+        item { ChartCard(history, ex.unit, note = !ex.cardio) }
         items(history.reversed(), key = { it.date }) { h -> HistoryRow(h, ex.unit) }
     }
     if (editing) ExerciseDialog(ex, store.data.defaults, onDismiss = { editing = false }) { e ->
@@ -835,12 +884,30 @@ fun CircleButton(icon: ImageVector, desc: String, onClick: () -> Unit) = Box(
     contentAlignment = Alignment.Center,
 ) { Icon(icon, desc, Modifier.size(20.dp), tint = Ink) }
 
+/** Per-set REPS / WEIGHT columns; the exercise screen uses it when per-set weights differ. */
 @Composable
-fun Pill(text: String) = Text(
-    text,
-    Modifier.clip(CircleShape).background(Glass).border(1.dp, GlassBorder, CircleShape).padding(horizontal = 14.dp, vertical = 8.dp),
-    style = MaterialTheme.typography.labelLarge,
-)
+fun SetsTable(ex: Exercise) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row {
+            Text(stringResource(R.string.reps), Modifier.weight(1f), color = Muted,
+                style = MaterialTheme.typography.labelLarge)
+            Text(stringResource(R.string.weight), Modifier.weight(1f), color = Muted,
+                style = MaterialTheme.typography.labelLarge)
+        }
+        // Values carry the screen when sets differ, so they sit at hero size.
+        repeat(ex.sets) { i ->
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(ex.repsPerSet.getOrNull(i)?.toString() ?: ex.reps, Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge)
+                Text(
+                    ex.weightsPerSet.getOrNull(i)?.trim().orEmpty().ifBlank { ex.weight },
+                    Modifier.weight(1f), color = Accent, style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 fun CheckCircle(done: Boolean, label: String, onToggle: () -> Unit) = Box(
@@ -923,8 +990,10 @@ fun NavItem(icon: ImageVector, label: String, selected: Boolean, onClick: () -> 
 }
 
 @Composable
-fun ChartCard(entries: List<WeightEntry>, unit: String = "kg") = GlassCard(Modifier.padding(horizontal = 20.dp).fillMaxWidth()) {
+fun ChartCard(entries: List<WeightEntry>, unit: String = "kg", note: Boolean = false) = GlassCard(Modifier.padding(horizontal = 20.dp).fillMaxWidth()) {
     Text(stringResource(R.string.evolution), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    // Strength charts follow the heaviest set saved, not every set: say so before the numbers.
+    if (note) Text(stringResource(R.string.evolution_note), color = Muted, style = MaterialTheme.typography.bodyMedium)
     if (entries.size < 2) {
         Text(stringResource(R.string.need_two_values), color = Muted, style = MaterialTheme.typography.bodyMedium)
         return@GlassCard
@@ -1236,7 +1305,7 @@ fun WeightCard(value: String, onChange: (String) -> Unit, unit: String, modifier
             value, onChange, Modifier.weight(1f),
             singleLine = true,
             textStyle = selectedWheelStyle(color = Ink),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text), // text: weights can be labels like "PWR"
             cursorBrush = SolidColor(Accent),
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
@@ -1365,7 +1434,7 @@ fun SetValueField(label: String, value: String, onChange: (String) -> Unit, modi
             value, onChange, Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             singleLine = true,
             textStyle = selectedWheelStyle(color = Ink).copy(textAlign = TextAlign.Center),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text), // text: weights can be labels like "PWR"
             cursorBrush = SolidColor(Accent),
         )
     }
@@ -1381,7 +1450,7 @@ fun ExerciseDialog(initial: Exercise?, defaults: ExerciseDefaults, onDismiss: ()
     var reps by remember {
         mutableStateOf(((initial?.reps ?: defaults.reps).toIntOrNull() ?: 10).coerceIn(repRange))
     }
-    var weight by remember { mutableStateOf((initial?.weight ?: defaults.weight)?.let(::fmt) ?: "") }
+    var weight by remember { mutableStateOf(initial?.weight ?: defaults.weight ?: "") }
     var seat by remember { mutableStateOf(initial?.seat ?: "") }
     var notes by remember { mutableStateOf(initial?.notes ?: "") }
     var cardio by remember { mutableStateOf(initial?.cardio ?: false) }
@@ -1392,11 +1461,10 @@ fun ExerciseDialog(initial: Exercise?, defaults: ExerciseDefaults, onDismiss: ()
     var repsSplit by remember { mutableStateOf(initial != null && initial.sets > 1 && initial.repsPerSet.isNotEmpty()) }
     var repsPerSet by remember { mutableStateOf(initial?.repsPerSet.orEmpty()) }
     var weightsSplit by remember { mutableStateOf(initial != null && initial.sets > 1 && initial.weightsPerSet.isNotEmpty()) }
-    var weightsPerSet by remember { mutableStateOf(initial?.weightsPerSet.orEmpty().map(::fmt)) }
+    var weightsPerSet by remember { mutableStateOf(initial?.weightsPerSet.orEmpty()) }
 
     fun repAt(i: Int) = repsPerSet.getOrElse(i) { reps }
     fun weightAt(i: Int) = weightsPerSet.getOrElse(i) { weight }
-    fun weightValueAt(i: Int) = weightAt(i).let { if (it.isBlank()) 0.0 else parseNum(it) }
     fun resizeSets(n: Int) {
         if (repsSplit) repsPerSet = List(n) { repAt(it) }
         if (weightsSplit) weightsPerSet = List(n) { weightAt(it) }
@@ -1407,11 +1475,9 @@ fun ExerciseDialog(initial: Exercise?, defaults: ExerciseDefaults, onDismiss: ()
         sets = n
     }
 
-    val weightN = if (weight.isBlank()) 0.0 else parseNum(weight)
     val minutesN = minutes.trim().toIntOrNull()
-    val valid = name.isNotBlank() && if (cardio) minutesN != null && minutesN > 0
-        else weightN != null && weightN >= 0 &&
-            (!weightsSplit || List(sets) { weightValueAt(it) }.all { it != null && it >= 0 })
+    // Weight accepts any text ("3,75 PWR", "+"); a blank one means bodyweight.
+    val valid = name.isNotBlank() && (!cardio || (minutesN != null && minutesN > 0))
 
     val canSplit = sets > 1
 
@@ -1464,12 +1530,13 @@ fun ExerciseDialog(initial: Exercise?, defaults: ExerciseDefaults, onDismiss: ()
         onDismiss,
         onConfirm = {
             val repValues = if (repsSplit) List(sets) { repAt(it) } else emptyList()
-            val weightValues = if (weightsSplit) List(sets) { weightValueAt(it) ?: 0.0 } else emptyList()
+            val weightValues = if (weightsSplit) List(sets) { weightAt(it).trim() } else emptyList()
             onSave(
                 Exercise(
                     initial?.id ?: newId(), name.trim(), sets,
                     (repValues.firstOrNull() ?: reps).toString(),
-                    if (weightValues.isNotEmpty()) weightValues.max() else weightN ?: 0.0,
+                    // Split weights keep their per-set strings; the tracked number is derived from them.
+                    weightValues.firstOrNull() ?: weight.trim(),
                     if (cardio) "" else seat.trim(), notes.trim(),
                     cardio, minutesN ?: 0, intensity.trim(),
                     repsPerSet = repValues,

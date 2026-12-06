@@ -5,6 +5,29 @@ file.
 
 ## [Unreleased]
 
+### Added
+
+- Weights accept free text: machines without a clear load (`PWR`, `+`) can be logged per set. The
+  evolution chart keeps tracking by the leading number of each set (`3,75 PWR` counts as 3.75), so
+  text-only weights have no chart.
+- Auto-clear window for plan ticks: 6 h by default (was 24 h), configurable (3/6/12/24 h) in
+  Settings; the choice is stored in the JSON backup.
+- The exercise evolution chart notes it is based on the highest weight recorded.
+
+### Changed
+
+- Per-set summaries keep repeated values: three sets of 6 / 6 / 8 kg read `6 / 6 / 8`, not
+  `6 / 8`; reps behave the same.
+- The "Seat" label is gone: exercise cards and the exercise screen show the adjustment value as
+  typed (e.g. "polia 24"); the edit dialog field is now "Adjustment".
+- Reordering exercises starts only after holding the drag handle, so swiping over a card can no
+  longer reorder the plan by accident.
+- Exercise screen: per-set weights read as a REPS / WEIGHT table; uniform sets keep the big weight
+  with a `3 sets · 10 / 10 / 8 reps` line. The adjustments card labels its fields — Adjustments
+  first, Notes second — and hides while both are empty.
+- Saved data: weights are stored as strings in the JSON backup and storage file; files written by
+  older versions still load unchanged.
+
 ## [0.5.0] - 2026-11-19
 
 ### Added

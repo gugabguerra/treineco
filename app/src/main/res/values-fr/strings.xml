@@ -30,8 +30,7 @@
     <string name="done_count">%1$d/%2$d faits</string>
     <string name="clear">Réinitialiser</string>
     <string name="empty_no_exercises">Aucun exercice pour l\'instant. Appuyez sur + pour en ajouter un.</string>
-    <string name="drag_to_reorder">Faites glisser pour réorganiser</string>
-    <string name="seat_value">Siège %s</string>
+    <string name="drag_to_reorder">Maintenez et faites glisser pour réorganiser</string>
 
     <!-- Corps -->
     <string name="title_body">Corps</string>
@@ -53,14 +52,14 @@
         <item quantity="other">%d séries</item>
     </plurals>
     <string name="reps_value">%s reps</string>
-    <string name="weight_value">%s kg</string>
-    <string name="seat">Siège</string>
+
     <string name="adjustments">Ajustements</string>
     <string name="completed_undo">Terminé · annuler</string>
     <string name="mark_complete">Marquer comme fait</string>
     <string name="update_weight">Modifier la charge / réglages</string>
     <string name="update_duration">Modifier la durée / réglages</string>
     <string name="evolution">Évolution</string>
+    <string name="evolution_note">Basé sur le poids le plus élevé enregistré.</string>
     <string name="need_two_values">Notez au moins 2 valeurs pour voir le graphique.</string>
     <string name="delta_since">%1$s %2$s depuis le %3$s</string>
 
@@ -80,7 +79,7 @@
     <string name="set_number">Série %d</string>
     <string name="duration_min">Durée (min)</string>
     <string name="intensity">Vitesse / inclinaison / niveau</string>
-    <string name="seat_adjustment">Siège / réglage</string>
+    <string name="seat_adjustment">Réglage</string>
     <string name="other_adjustments">Notes</string>
 
     <!-- Dialogs -->
@@ -95,6 +94,8 @@
     <string name="title_settings">Réglages</string>
     <string name="language">Langue</string>
     <string name="lang_system">Par défaut du système</string>
+    <string name="auto_clear_checks">Effacement automatique</string>
+    <string name="tick_hours_fmt">%1$d h</string>
     <string name="data">Données</string>
     <string name="export_data">Exporter les données</string>
     <string name="import_data">Importer les données</string>

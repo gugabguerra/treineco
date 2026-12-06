@@ -14,33 +14,48 @@ data class Exercise(
     val name: String,
     val sets: Int,
     val reps: String,   // text so "8-12" or "to failure" work
-    val weight: Double, // kg
+    val weight: String, // kg, or a machine label like "PWR" when no clear weight exists
     val seat: String,
     val notes: String,  // other adjustments
     val cardio: Boolean = false,
     val minutes: Int = 0,       // cardio duration
     val intensity: String = "", // cardio: speed / incline / level, free text
     val repsPerSet: List<Int> = emptyList(),      // empty: every set uses [reps]
-    val weightsPerSet: List<Double> = emptyList(), // empty: every set uses [weight]
+    val weightsPerSet: List<String> = emptyList(), // empty: every set uses [weight]
 )
 
-/** The number whose evolution we track: the heaviest set, or duration for cardio. */
-val Exercise.tracked get() = if (cardio) minutes.toDouble() else weightsPerSet.maxOrNull() ?: weight
+private val leadingNumRegex = Regex("""^\s*(\d+(?:[.,]\d+)?)""")
+
+/** The number a weight string starts with ("3,75 PWR" -> 3.75); null when it starts with text. */
+fun leadingNum(s: String): Double? =
+    leadingNumRegex.find(s)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()
+
+/** The number whose evolution we track: the heaviest set's leading number, or duration for cardio. */
+val Exercise.tracked get() =
+    if (cardio) minutes.toDouble()
+    else weightsPerSet.mapNotNull(::leadingNum).maxOrNull() ?: leadingNum(weight) ?: 0.0
+
+/** True when there is a load to show: a numeric weight, or text ("PWR") standing in for one. */
+val Exercise.hasLoad get() = cardio || tracked > 0.0 || weight.isNotBlank() && leadingNum(weight) == null
 val Exercise.unit get() = if (cardio) "min" else "kg"
 
 /** Training-list reps: "10" for one set, "× 10" when sets is 1, "3 × 10", or "12 / 10 / 8" when reps vary. */
 fun Exercise.cardReps(): String = when {
-    repsPerSet.distinct().size > 1 -> abbreviate(repsPerSet.distinct().map { it.toString() }, 3)
+    repsPerSet.distinct().size > 1 -> abbreviate(repsPerSet.map { it.toString() }, 3)
     sets == 1 -> "× ${repsSummary()}"
     else -> "$sets × ${repsSummary()}"
 }
 
 /** Training-list weights when they vary: "70 / 65 / 60"; over three values, the first three and "...". */
 fun Exercise.cardWeights(): String? {
-    val values = weightsPerSet.distinct()
-    if (values.size <= 1) return null
-    return abbreviate(values.map(::fmt), 3)
+    val values = weightsPerSet.map { it.trim() }.filter { it.isNotEmpty() }
+    if (values.distinct().size <= 1) return null
+    return abbreviate(values, 3)
 }
+
+/** True when per-set weights differ, so the exercise screen shows a per-set table. */
+fun Exercise.weightsSplit(): Boolean =
+    weightsPerSet.map { it.trim() }.filter { it.isNotBlank() }.distinct().size > 1
 
 /** Joins distinct values with " / "; past [max] values, shows the first [max] and " / ...". */
 private fun abbreviate(values: List<String>, max: Int): String =
@@ -51,7 +66,13 @@ data class Plan(val id: Long, val name: String, val exercises: List<Exercise> = 
 data class WeightEntry(val date: Long, val weight: Double)
 
 /** Sets, reps and weight of the last strength exercise added; pre-fills the next new one. */
-data class ExerciseDefaults(val sets: Int = 3, val reps: String = "10", val weight: Double? = null)
+data class ExerciseDefaults(val sets: Int = 3, val reps: String = "10", val weight: String? = null)
+
+/** How long a plan's completed checks survive after its last tick; adjustable in Settings. */
+const val DEFAULT_TICK_HOURS = 6
+
+/** Windows the Settings picker offers, in hours. */
+val TICK_HOURS_OPTIONS = listOf(3, 6, 12, 24)
 
 data class Data(
     val plans: List<Plan> = emptyList(),
@@ -59,6 +80,7 @@ data class Data(
     val history: Map<Long, List<WeightEntry>> = emptyMap(), // exercise id -> weight changes
     val done: Map<Long, Long> = emptyMap(), // exercise id -> epoch ms it was marked complete
     val defaults: ExerciseDefaults = ExerciseDefaults(),
+    val tickHours: Int = DEFAULT_TICK_HOURS,
 )
 
 fun newId() = System.nanoTime()
@@ -68,18 +90,18 @@ const val DAY_MS = 24 * 60 * 60 * 1000L
 private fun Plan.lastDone(done: Map<Long, Long>) = exercises.mapNotNull { done[it.id] }.maxOrNull()
 
 /**
- * A plan's ticks all clear together 24 h after its most recent tick, so a session that runs past
- * midnight stays checked and the next session starts clean.
+ * A plan's ticks all clear together once its most recent tick is [tickHours] old, so a session
+ * that runs past midnight stays checked and the next session starts clean.
  */
 fun Data.isDone(exId: Long, now: Long = System.currentTimeMillis()): Boolean {
     if (exId !in done) return false
     val last = plans.find { p -> p.exercises.any { it.id == exId } }?.lastDone(done) ?: return false
-    return now - last < DAY_MS
+    return now - last < tickHours * 3_600_000L
 }
 
-/** Drops the ticks of plans whose last tick is 24 h old or more; returns `this` when none are. */
+/** Drops the ticks of plans whose last tick is [tickHours] old or more; returns `this` when none are. */
 fun Data.expireDone(now: Long = System.currentTimeMillis()): Data {
-    val stale = plans.filter { p -> p.lastDone(done)?.let { now - it >= DAY_MS } == true }
+    val stale = plans.filter { p -> p.lastDone(done)?.let { now - it >= tickHours * 3_600_000L } == true }
         .flatMap { p -> p.exercises.map { it.id } }
     return if (stale.isEmpty()) this else copy(done = done - stale.toSet())
 }
@@ -157,7 +179,7 @@ fun Data.upsertExercise(planId: Long, e: Exercise, now: Long = System.currentTim
     val exs = if (old != null) plan.exercises.map { if (it.id == e.id) e else it } else plan.exercises + e
     val h = if (old?.tracked == e.tracked && old.cardio == e.cardio) history
     else history + (e.id to history[e.id].orEmpty() + WeightEntry(now, e.tracked))
-    val defs = if (old == null && !e.cardio) ExerciseDefaults(e.sets, e.reps, e.tracked) else defaults
+    val defs = if (old == null && !e.cardio) ExerciseDefaults(e.sets, e.reps, e.weight.ifBlank { null }) else defaults
     return upsertPlan(plan.copy(exercises = exs)).copy(history = h, defaults = defs)
 }
 
@@ -191,7 +213,15 @@ fun Data.toJson(): String = JSONObject()
     .put("done", JSONObject().apply { done.forEach { (k, v) -> put(k.toString(), v) } })
     .put("defaults", JSONObject().put("sets", defaults.sets).put("reps", defaults.reps)
         .apply { defaults.weight?.let { put("weight", it) } })
+    .put("tickHours", tickHours)
     .toString()
+
+/** Reads a weight field: old files hold JSON numbers, current files strings. Numbers keep their value. */
+private fun weightText(v: Any?): String = when (v) {
+    is Number -> if (v.toDouble() % 1.0 == 0.0) v.toLong().toString() else v.toString()
+    is String -> v
+    else -> ""
+}
 
 fun parseData(s: String): Data {
     val o = JSONObject(s)
@@ -203,10 +233,10 @@ fun parseData(s: String): Data {
             Plan(p.getLong("id"), p.getString("name"), p.optJSONArray("exercises")?.objs()?.map { e ->
                 Exercise(
                     e.getLong("id"), e.getString("name"), e.optInt("sets"), e.optString("reps"),
-                    e.optDouble("weight", 0.0), e.optString("seat"), e.optString("notes"),
+                    weightText(e.opt("weight")), e.optString("seat"), e.optString("notes"),
                     e.optBoolean("cardio"), e.optInt("minutes"), e.optString("intensity"),
                     repsPerSet = e.optJSONArray("repsPerSet")?.let { a -> List(a.length()) { a.optInt(it) } }.orEmpty(),
-                    weightsPerSet = e.optJSONArray("weightsPerSet")?.let { a -> List(a.length()) { a.optDouble(it, 0.0) } }.orEmpty(),
+                    weightsPerSet = e.optJSONArray("weightsPerSet")?.let { a -> List(a.length()) { weightText(a.opt(it)) } }.orEmpty(),
                 )
             }.orEmpty())
         }.orEmpty(),
@@ -218,8 +248,9 @@ fun parseData(s: String): Data {
         }.orEmpty(),
         defaults = df?.let {
             ExerciseDefaults(it.optInt("sets", 3), it.optString("reps", "10"),
-                if (it.has("weight")) it.getDouble("weight") else null)
+                if (it.has("weight")) weightText(it.opt("weight")) else null)
         } ?: ExerciseDefaults(),
+        tickHours = o.optInt("tickHours", DEFAULT_TICK_HOURS).takeIf { it > 0 } ?: DEFAULT_TICK_HOURS,
     )
 }
 

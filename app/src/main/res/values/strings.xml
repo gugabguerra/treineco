@@ -30,8 +30,7 @@
     <string name="done_count">%1$d/%2$d done</string>
     <string name="clear">Clear</string>
     <string name="empty_no_exercises">No exercises yet. Tap + to add one.</string>
-    <string name="drag_to_reorder">Drag to reorder</string>
-    <string name="seat_value">Seat %s</string>
+    <string name="drag_to_reorder">Hold and drag to reorder</string>
 
     <!-- Body -->
     <string name="title_body">Body</string>
@@ -53,14 +52,14 @@
         <item quantity="other">%d sets</item>
     </plurals>
     <string name="reps_value">%s reps</string>
-    <string name="weight_value">%s kg</string>
-    <string name="seat">Seat</string>
+
     <string name="adjustments">Adjustments</string>
     <string name="completed_undo">Completed · undo</string>
     <string name="mark_complete">Mark complete</string>
     <string name="update_weight">Update weight / settings</string>
     <string name="update_duration">Update duration / settings</string>
     <string name="evolution">Evolution</string>
+    <string name="evolution_note">Based on the highest weight recorded.</string>
     <string name="need_two_values">Log at least 2 values to see the chart.</string>
     <string name="delta_since">%1$s %2$s since %3$s</string>
 
@@ -80,7 +79,7 @@
     <string name="set_number">Set %d</string>
     <string name="duration_min">Duration (min)</string>
     <string name="intensity">Speed / incline / level</string>
-    <string name="seat_adjustment">Seat / adjustment</string>
+    <string name="seat_adjustment">Adjustment</string>
     <string name="other_adjustments">Notes</string>
 
     <!-- Dialogs -->
@@ -101,6 +100,8 @@
     <string name="lang_fr" translatable="false">Français</string>
     <string name="lang_pt_pt" translatable="false">Português</string>
     <string name="lang_pt_br" translatable="false">Português BR</string>
+    <string name="auto_clear_checks">Auto-clear checks</string>
+    <string name="tick_hours_fmt">%1$d h</string>
     <string name="data">Data</string>
     <string name="export_data">Export data</string>
     <string name="import_data">Import data</string>
