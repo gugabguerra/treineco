@@ -69,7 +69,15 @@ Click a screen to open it full size. Single screens are in
   `done / total`. A plan's ticks clear automatically once its last tick is older than the
   auto-clear window (6 h by default; 3/6/12/24 h in Settings), or tap *Clear* to reset them right
   away.
+- Marking an exercise done also starts a rest countdown: a chip under that exercise's card shows
+  the time left and the phone buzzes when it ends. Marking another exercise restarts the countdown
+  under the new one; the default duration (1:30) is set in Settings → *Rest timer*.
 - A strength exercise with no weight (0 kg) shows no weight on the training list or its screen.
+
+**Timer**
+
+- Timer tab: a manual countdown with minute and second wheels, a progress ring and pause, resume
+  and reset controls; it remembers the last duration you started and buzzes when it ends.
 
 **Progress**
 
@@ -154,9 +162,10 @@ adb shell run-as gugabguerra.treineco cat files/gym.json > gym-backup.json
 
 ## Security notes
 
-The app requests no permissions and has no network access; your data never leaves the phone unless
-you export it yourself to a file you choose. It is not encrypted beyond Android's own app sandbox
-and device encryption. Details in [docs/SECURITY.md](docs/SECURITY.md).
+The app's only permission is `VIBRATE` — a normal permission that lets countdown timers buzz when
+they end, granted at install with no prompt. It has no network access; your data never leaves the
+phone unless you export it yourself to a file you choose. It is not encrypted beyond Android's own
+app sandbox and device encryption. Details in [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Version history
 

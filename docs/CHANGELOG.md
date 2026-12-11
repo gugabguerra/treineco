@@ -3,6 +3,17 @@
 All notable changes to Treineco. Newest first; versions match the git tags and the root `VERSION`
 file.
 
+## [Unreleased]
+
+### Added
+
+- Rest countdown: marking an exercise done starts a countdown chip under that exercise's card
+  (1:30 by default, set in Settings → *Rest timer*); every new completion restarts it under the
+  new exercise, and the phone buzzes when it ends.
+- Timer tab in the bottom bar: a manual countdown with minute and second wheels, a progress ring
+  and pause / resume / reset controls; it remembers the last duration started and buzzes when it
+  ends.
+
 ## [0.6.0] - 2026-12-06
 
 ### Added

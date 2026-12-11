@@ -5,6 +5,7 @@
     <!-- Navegación -->
     <string name="nav_plans">Planes</string>
     <string name="nav_body">Cuerpo</string>
+    <string name="nav_timer">Temporizador</string>
     <string name="nav_settings">Ajustes</string>
     <string name="add">Añadir</string>
     <string name="back">Atrás</string>
@@ -82,6 +83,16 @@
     <string name="seat_adjustment">Ajuste</string>
     <string name="other_adjustments">Notas</string>
 
+    <!-- Temporizador -->
+    <string name="timer_start">Iniciar</string>
+    <string name="timer_pause">Pausa</string>
+    <string name="timer_resume">Reanudar</string>
+    <string name="timer_reset">Reiniciar</string>
+    <string name="timer_new">Nueva cuenta</string>
+    <string name="timer_minutes">Min</string>
+    <string name="timer_seconds">Seg</string>
+    <string name="timer_done">Tiempo agotado</string>
+
     <!-- Diálogos -->
     <string name="save">Guardar</string>
     <string name="cancel">Cancelar</string>
@@ -96,6 +107,9 @@
     <string name="lang_system">Predeterminado del sistema</string>
     <string name="auto_clear_checks">Limpieza automática</string>
     <string name="tick_hours_fmt">%1$d h</string>
+    <string name="settings_rest">Temporizador de descanso</string>
+    <string name="settings_rest_duration">Tiempo de descanso predeterminado</string>
+    <string name="settings_rest_hint">Se inicia al marcar un ejercicio como hecho</string>
     <string name="data">Datos</string>
     <string name="export_data">Exportar datos</string>
     <string name="import_data">Importar datos</string>

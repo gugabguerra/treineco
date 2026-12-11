@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.util.Locale
 
 data class Exercise(
     val id: Long,
@@ -74,6 +75,13 @@ const val DEFAULT_TICK_HOURS = 6
 /** Windows the Settings picker offers, in hours. */
 val TICK_HOURS_OPTIONS = listOf(3, 6, 12, 24)
 
+/** Default countdown durations in seconds: the rest timer's default and the manual timer's start. */
+const val DEFAULT_REST_SECONDS = 90
+const val MIN_TIMER_SECONDS = 1
+const val MAX_TIMER_SECONDS = 3600
+
+fun coerceTimerSeconds(seconds: Int) = seconds.coerceIn(MIN_TIMER_SECONDS, MAX_TIMER_SECONDS)
+
 data class Data(
     val plans: List<Plan> = emptyList(),
     val body: List<WeightEntry> = emptyList(),
@@ -81,6 +89,8 @@ data class Data(
     val done: Map<Long, Long> = emptyMap(), // exercise id -> epoch ms it was marked complete
     val defaults: ExerciseDefaults = ExerciseDefaults(),
     val tickHours: Int = DEFAULT_TICK_HOURS,
+    val restSeconds: Int = DEFAULT_REST_SECONDS,   // rest countdown started when an exercise is marked done
+    val manualSeconds: Int = DEFAULT_REST_SECONDS, // manual timer's last started duration
 )
 
 fun newId() = System.nanoTime()
@@ -188,6 +198,55 @@ fun Data.deleteExercise(planId: Long, exId: Long): Data {
     return upsertPlan(plan.copy(exercises = plan.exercises.filter { it.id != exId })).copy(history = history - exId, done = done - exId)
 }
 
+// --- Countdown timers ---
+
+/** Phases of the manual timer, saved as the plain `phase` int. */
+object TimerPhase {
+    const val IDLE = 0
+    const val RUNNING = 1
+    const val PAUSED = 2
+    const val DONE = 3
+}
+
+/**
+ * Manual countdown state. Wall-clock based (`endAt`), so it survives tab switches and rotations;
+ * every transition is a pure function taking `now`, so tests don't depend on the clock.
+ */
+data class ManualTimer(
+    val phase: Int = TimerPhase.IDLE,
+    val endAt: Long = 0,        // RUNNING: the epoch ms the countdown reaches zero
+    val remainingMs: Long = 0,  // PAUSED: the ms left when it was paused
+    val totalMs: Long = 0,      // the duration this run started with, for the progress ring
+)
+
+fun ManualTimer.start(now: Long, seconds: Int) =
+    ManualTimer(TimerPhase.RUNNING, now + seconds * 1000L, 0, seconds * 1000L)
+
+fun ManualTimer.pause(now: Long) =
+    if (phase == TimerPhase.RUNNING) copy(phase = TimerPhase.PAUSED, remainingMs = (endAt - now).coerceAtLeast(0)) else this
+
+fun ManualTimer.resume(now: Long) =
+    if (phase == TimerPhase.PAUSED) copy(phase = TimerPhase.RUNNING, endAt = now + remainingMs, remainingMs = 0) else this
+
+fun ManualTimer.reset() = ManualTimer()
+
+/** Past the end this flips RUNNING to DONE and leaves everything else alone; the caller vibrates. */
+fun ManualTimer.tick(now: Long) =
+    if (phase == TimerPhase.RUNNING && now >= endAt) copy(phase = TimerPhase.DONE, remainingMs = 0) else this
+
+/** Ms left to display: running counts down, paused holds its value, idle and done show none. */
+fun ManualTimer.remaining(now: Long) = when (phase) {
+    TimerPhase.RUNNING -> (endAt - now).coerceAtLeast(0)
+    TimerPhase.PAUSED -> remainingMs
+    else -> 0
+}
+
+/** "m:ss" for a duration in ms, rounded up to whole seconds; minutes may pass 59 ("60:00"). */
+fun fmtClock(ms: Long): String {
+    val s = (ms + 999) / 1000
+    return "%d:%02d".format(Locale.ROOT, s / 60, s % 60)
+}
+
 // --- JSON ---
 
 private fun entriesJson(l: List<WeightEntry>) =
@@ -214,6 +273,8 @@ fun Data.toJson(): String = JSONObject()
     .put("defaults", JSONObject().put("sets", defaults.sets).put("reps", defaults.reps)
         .apply { defaults.weight?.let { put("weight", it) } })
     .put("tickHours", tickHours)
+    .put("restSeconds", restSeconds)
+    .put("manualSeconds", manualSeconds)
     .toString()
 
 /** Reads a weight field: old files hold JSON numbers, current files strings. Numbers keep their value. */
@@ -251,6 +312,8 @@ fun parseData(s: String): Data {
                 if (it.has("weight")) weightText(it.opt("weight")) else null)
         } ?: ExerciseDefaults(),
         tickHours = o.optInt("tickHours", DEFAULT_TICK_HOURS).takeIf { it > 0 } ?: DEFAULT_TICK_HOURS,
+        restSeconds = coerceTimerSeconds(o.optInt("restSeconds", DEFAULT_REST_SECONDS)),
+        manualSeconds = coerceTimerSeconds(o.optInt("manualSeconds", DEFAULT_REST_SECONDS)),
     )
 }
 

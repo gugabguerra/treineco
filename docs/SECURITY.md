@@ -1,7 +1,8 @@
 # Security
 
 Treineco is a single-user, offline Android app. It has no account, no server and no network code;
-it requests no Android permissions. The only data it handles is what you type in — plans,
+its only Android permission is `VIBRATE`, a normal permission that lets countdown timers buzz when
+they end (granted at install, no prompt). The only data it handles is what you type in — plans,
 exercise settings, body weight — stored on the phone.
 
 ## How access works

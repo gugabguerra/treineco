@@ -254,4 +254,56 @@ class ModelTest {
         val tooBig = fit + 'x'.code.toByte()
         assertNull(tooBig.inputStream().readTextAtMost())
     }
+
+    @Test
+    fun fmtClockRoundsUpToWholeSeconds() {
+        assertEquals("0:00", fmtClock(0))
+        assertEquals("0:05", fmtClock(5_000))
+        assertEquals("0:05", fmtClock(4_200))                     // 4.2 s still reads 0:05
+        assertEquals("1:30", fmtClock(90_000))
+        assertEquals("60:00", fmtClock(3_600_000))                // the 1 h cap, no hour rollover
+    }
+
+    @Test
+    fun manualTimerCountsPausesResumesAndEnds() {
+        val started = ManualTimer().start(now = 0, seconds = 90)
+        assertEquals(TimerPhase.RUNNING, started.phase)
+        assertEquals(90_000L, started.endAt)
+        assertEquals(90_000L, started.totalMs)
+        assertEquals(60_000L, started.remaining(30_000))
+
+        val paused = started.pause(now = 30_000)
+        assertEquals(TimerPhase.PAUSED, paused.phase)
+        assertEquals(60_000L, paused.remainingMs)
+        assertEquals(60_000L, paused.remaining(999_999))          // frozen while paused
+        assertEquals(paused, paused.tick(999_999))                // tick only acts on RUNNING
+
+        val resumed = paused.resume(now = 50_000)
+        assertEquals(TimerPhase.RUNNING, resumed.phase)
+        assertEquals(110_000L, resumed.endAt)
+
+        assertEquals(resumed, resumed.tick(109_999))              // before the end: nothing changes
+        val done = resumed.tick(110_000)
+        assertEquals(TimerPhase.DONE, done.phase)
+        assertEquals(0L, done.remaining(110_000))
+        assertEquals(ManualTimer(), done.reset())
+
+        assertEquals(ManualTimer(), ManualTimer().pause(0))       // idle is a no-op
+        assertEquals(ManualTimer(), ManualTimer().resume(0))
+    }
+
+    @Test
+    fun timerDurationsRoundTripAndClamp() {
+        val d = Data(restSeconds = 120, manualSeconds = 45)
+        assertEquals(120, parseData(d.toJson()).restSeconds)
+        assertEquals(45, parseData(d.toJson()).manualSeconds)
+        // Files from before the timer fields keep the defaults.
+        val old = parseData("""{"plans":[]}""")
+        assertEquals(DEFAULT_REST_SECONDS, old.restSeconds)
+        assertEquals(DEFAULT_REST_SECONDS, old.manualSeconds)
+        // Out-of-range values clamp instead of breaking a run.
+        val wild = parseData("""{"plans":[],"restSeconds":99999,"manualSeconds":-5}""")
+        assertEquals(MAX_TIMER_SECONDS, wild.restSeconds)
+        assertEquals(MIN_TIMER_SECONDS, wild.manualSeconds)
+    }
 }
