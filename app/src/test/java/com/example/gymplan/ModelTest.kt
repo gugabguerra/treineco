@@ -1,8 +1,10 @@
 package com.example.gymplan
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ModelTest {
@@ -305,5 +307,40 @@ class ModelTest {
         val wild = parseData("""{"plans":[],"restSeconds":99999,"manualSeconds":-5}""")
         assertEquals(MAX_TIMER_SECONDS, wild.restSeconds)
         assertEquals(MIN_TIMER_SECONDS, wild.manualSeconds)
+    }
+
+    @Test
+    fun holdExercisesTrackSecondsAndRoundTrip() {
+        val plank = Exercise(1, "Plank", 2, "", "", "", "", timed = true, holdSeconds = 30)
+        assertEquals("a hold tracks its seconds per rep", 30.0, plank.tracked, 0.0)
+        assertEquals("a hold charts in seconds", "s", plank.unit)
+
+        val d = Data(plans = listOf(Plan(1, "Day A", listOf(plank))))
+        val back = parseData(d.toJson()).plans[0].exercises[0]
+        assertTrue("the kind survives a save", back.timed)
+        assertEquals("the hold survives a save", 30, back.holdSeconds)
+
+        // Files from before hold exercises keep strength defaults.
+        val old = parseData(
+            """{"plans":[{"id":1,"name":"Day A","exercises":[
+                {"id":9,"name":"Squat","sets":3,"reps":"5","weight":"100","seat":"","notes":""}]}]}"""
+        ).plans[0].exercises[0]
+        assertFalse("an exercise saved before holds is not a hold", old.timed)
+        assertEquals("an exercise saved before holds holds nothing", 0, old.holdSeconds)
+    }
+
+    @Test
+    fun holdChangesLogHistoryAndKeepStrengthDefaults() {
+        val plank = Exercise(1, "Plank", 2, "", "", "", "", timed = true, holdSeconds = 30)
+        val d = Data(plans = listOf(Plan(1, "Day A", listOf(plank))))
+            .upsertExercise(1, plank.copy(holdSeconds = 45), now = 100)
+        assertEquals("a longer hold logs one point", listOf(WeightEntry(100, 45.0)), d.history[1])
+        assertEquals("a hold never prefills the strength defaults", ExerciseDefaults(), d.defaults)
+
+        // Same number, different kind: cardio -> hold with equal tracked values still logs.
+        val switched = Data(plans = listOf(Plan(1, "A")))
+            .upsertExercise(1, Exercise(1, "X", 1, "", "", "", "", cardio = true, minutes = 30), now = 0)
+            .upsertExercise(1, Exercise(1, "X", 1, "", "", "", "", timed = true, holdSeconds = 30), now = 1)
+        assertEquals("switching kind logs even when the number matches", 2, switched.history[1]?.size)
     }
 }

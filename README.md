@@ -55,6 +55,10 @@ Click a screen to open it full size. Single screens are in
   adjustments and notes are labelled fields, hidden while both are empty.
 - Cardio exercises (treadmill, bike, …) store duration in minutes, speed / incline / level and
   notes.
+- Hold exercises (plank, wall sit, …) store the seconds held per rep and the rep count; the card
+  shows the hold as `0:30` with the sets under it.
+- A hold exercise's screen carries its countdown: start it, pause, resume or reset, and the phone
+  buzzes when the hold ends. Marking the exercise done interrupts the countdown.
 - A new exercise starts with the sets, reps and weight of the last strength exercise you added.
 - Hold the handle on the left of an exercise card, then drag, to reorder the plan; long-press a
   card to edit, clone, clone to another plan or delete the exercise. Clones start their own weight
@@ -81,8 +85,8 @@ Click a screen to open it full size. Single screens are in
 
 **Progress**
 
-- Every change to an exercise's weight (or a cardio exercise's duration) is logged with the date
-  and shown as a chart plus history list on the exercise screen.
+- Every change to an exercise's weight (or a cardio exercise's duration, or a hold exercise's
+  seconds) is logged with the date and shown as a chart plus history list on the exercise screen.
 - Body tab: log your body weight, see the current value, a chart of its evolution and the full
   history; delete wrong entries.
 

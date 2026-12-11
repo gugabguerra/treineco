@@ -7,6 +7,10 @@ file.
 
 ### Added
 
+- Hold exercises (plank, wall sit, …): a third kind beside Strength and Cardio that stores the
+  seconds held per rep and the rep count; the evolution chart follows the hold time.
+- A hold exercise's screen carries its countdown: start, pause / resume, reset, and a buzz when
+  the hold ends; marking the exercise done interrupts it.
 - Rest countdown: marking an exercise done starts a countdown chip under that exercise's card
   (1:30 by default, set in Settings → *Rest timer*); every new completion restarts it under the
   new exercise, and the phone buzzes when it ends.

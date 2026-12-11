@@ -550,7 +550,7 @@ fun ExerciseCard(
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val subtitle = listOfNotNull(
                     if (e.cardio) e.intensity.ifBlank { stringResource(R.string.cardio) } else null,
-                    e.seat.takeIf { !e.cardio && it.isNotBlank() },
+                    e.seat.takeIf { !e.cardio && !e.timed && it.isNotBlank() },
                 ).joinToString("  ·  ")
                 if (subtitle.isNotEmpty()) Text(
                     subtitle,
@@ -558,9 +558,16 @@ fun ExerciseCard(
                 )
             }
             // Strength: sets × reps sit beside the weight. A bodyweight exercise has no load to show,
-            // so its empty column is omitted; cardio shows its duration. Text loads like "PWR" show as typed.
+            // so its empty column is omitted; cardio shows its duration; a hold exercise shows the
+            // seconds per rep with the rep count under it. Text loads like "PWR" show as typed.
             val showWeight = e.cardio || e.hasLoad
-            if (!e.cardio || showWeight) Column(horizontalAlignment = Alignment.Start) {
+            if (e.timed) Column(horizontalAlignment = Alignment.Start) {
+                Text(fmtClock(e.holdSeconds * 1000L), style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = MaterialTheme.typography.titleLarge.fontSize * 0.85f),
+                    color = Accent, fontWeight = FontWeight.Bold)
+                Text(pluralStringResource(R.plurals.sets_count, e.sets, e.sets), Modifier.widthIn(max = 150.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else if (!e.cardio || showWeight) Column(horizontalAlignment = Alignment.Start) {
                 if (showWeight) Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     val varied = if (e.cardio) null else e.cardWeights()
                     if (varied != null) Text(varied, Modifier.widthIn(max = 150.dp), style = MaterialTheme.typography.titleMedium,
@@ -709,10 +716,50 @@ fun TimerTab(
     }
 }
 
+/** Compact hold countdown inside a hold exercise's card: start, pause / resume, reset. */
+@Composable
+fun HoldTimer(seconds: Int, timer: ManualTimer, now: Long, onTimer: (ManualTimer) -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    if (timer.phase == TimerPhase.IDLE) {
+        Button(
+            { onTimer(ManualTimer().start(System.currentTimeMillis(), seconds)) },
+            Modifier.fillMaxWidth().height(48.dp), shape = shape,
+            enabled = seconds >= MIN_TIMER_SECONDS,
+        ) { Text(stringResource(R.string.start_hold), fontWeight = FontWeight.SemiBold) }
+        return
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                fmtClock(timer.remaining(now)), style = MaterialTheme.typography.headlineMedium,
+                color = if (timer.phase == TimerPhase.DONE) Muted else Accent, fontWeight = FontWeight.SemiBold,
+            )
+            if (timer.phase == TimerPhase.DONE) Text(
+                stringResource(R.string.timer_done), color = Muted, style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        val btn = Modifier.height(44.dp)
+        when (timer.phase) {
+            TimerPhase.RUNNING -> OutlinedButton({ onTimer(timer.pause(System.currentTimeMillis())) }, btn, shape = shape) {
+                Text(stringResource(R.string.timer_pause), fontWeight = FontWeight.SemiBold)
+            }
+            TimerPhase.PAUSED -> Button({ onTimer(timer.resume(System.currentTimeMillis())) }, btn, shape = shape) {
+                Text(stringResource(R.string.timer_resume), fontWeight = FontWeight.SemiBold)
+            }
+            else -> {}
+        }
+        OutlinedButton({ onTimer(timer.reset()) }, btn, shape = shape) {
+            Text(stringResource(R.string.timer_reset), fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
 /** Inline chip with the rest countdown; sits under the exercise that started it. Purely visual:
  *  the vibrate-and-hide side effects live in App so they survive the chip scrolling away. */
 @Composable
-fun RestChip(endAt: Long, now: Long, onCancel: () -> Unit, modifier: Modifier = Modifier) {
+fun RestChip(
+    endAt: Long, now: Long, onCancel: () -> Unit, modifier: Modifier = Modifier, label: String? = null,
+) {
     val left = (endAt - now).coerceAtLeast(0)
     val expired = left <= 0
     Row(
@@ -720,6 +767,10 @@ fun RestChip(endAt: Long, now: Long, onCancel: () -> Unit, modifier: Modifier = 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
+        if (label != null) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = Muted, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(8.dp))
+        }
         Icon(
             ImageVector.vectorResource(if (expired) R.drawable.ic_check else R.drawable.ic_timer),
             null, Modifier.size(18.dp), tint = if (expired) Accent else Muted,
@@ -935,6 +986,21 @@ fun ExerciseScreen(
     var deleting by remember { mutableStateOf(false) }
     val history = store.data.history[ex.id].orEmpty()
     val done = store.data.isDone(ex.id, now)
+    // The hold countdown runs on the same ManualTimer engine as the Timer tab, kept here so it
+    // survives rotations and process death without touching the tab's own timer.
+    var holdTimer by rememberSaveable(stateSaver = ManualTimerSaver) { mutableStateOf(ManualTimer()) }
+    var holdNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val holdRunning = holdTimer.phase == TimerPhase.RUNNING
+    LaunchedEffect(holdRunning) {
+        if (holdRunning) while (true) {
+            val t = System.currentTimeMillis()
+            holdNow = t
+            holdTimer = holdTimer.tick(t)
+            delay(200)
+        }
+    }
+    val holdCtx = LocalContext.current
+    LaunchedEffect(holdTimer.phase) { if (holdTimer.phase == TimerPhase.DONE) vibrateDone(holdCtx) }
     LazyColumn(
         Modifier.navigationBarsPadding(),
         contentPadding = PaddingValues(bottom = 32.dp),
@@ -949,6 +1015,18 @@ fun ExerciseScreen(
         item {
             GlassCard(Modifier.padding(horizontal = 20.dp).fillMaxWidth()) {
                 when {
+                    ex.timed -> {
+                        Text(stringResource(R.string.hold), color = Muted,
+                            style = MaterialTheme.typography.labelLarge)
+                        Spacer(Modifier.height(4.dp))
+                        Text(fmtClock(ex.holdSeconds * 1000L), style = MaterialTheme.typography.displayMedium,
+                            color = Accent, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(pluralStringResource(R.plurals.sets_count, ex.sets, ex.sets),
+                            color = Muted, style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(16.dp))
+                        HoldTimer(ex.holdSeconds, holdTimer, holdNow) { holdTimer = it }
+                    }
                     ex.cardio -> {
                         Text(stringResource(R.string.duration), color = Muted,
                             style = MaterialTheme.typography.labelLarge)
@@ -983,7 +1061,7 @@ fun ExerciseScreen(
             // Adjustments first, notes second; blank fields are skipped and the card hides when
             // both are empty.
             val rows = buildList {
-                if (!ex.cardio && ex.seat.isNotBlank()) add(stringResource(R.string.adjustments) to ex.seat)
+                if (!ex.cardio && !ex.timed && ex.seat.isNotBlank()) add(stringResource(R.string.adjustments) to ex.seat)
                 if (ex.notes.isNotBlank()) add(stringResource(R.string.other_adjustments) to ex.notes)
             }
             if (rows.isNotEmpty()) GlassCard(Modifier.padding(horizontal = 20.dp).fillMaxWidth()) {
@@ -997,10 +1075,14 @@ fun ExerciseScreen(
             val mod = Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(52.dp)
             val shape = RoundedCornerShape(16.dp)
             val toggle = {
-                // The rest countdown starts only when marking done, never when unmarking.
+                // The rest countdown starts only when marking done, never when unmarking; marking
+                // done also interrupts a running hold countdown.
                 val wasDone = store.data.isDone(ex.id, now)
                 store.update { it.toggleDone(ex.id) }
-                if (!wasDone) startRest(ex.id)
+                if (!wasDone) {
+                    startRest(ex.id)
+                    holdTimer = ManualTimer()
+                }
             }
             if (done) OutlinedButton(toggle, mod, shape = shape) {
                 Icon(ImageVector.vectorResource(R.drawable.ic_check), null, Modifier.size(20.dp))
@@ -1009,18 +1091,22 @@ fun ExerciseScreen(
             }
             else Button(toggle, mod, shape = shape) { Text(stringResource(R.string.mark_complete), fontWeight = FontWeight.SemiBold) }
         }
-        // The rest chip sits under the mark-complete button on this screen too.
+        // The rest chip sits under the mark-complete button on this screen too, labelled so the
+        // countdown is not mistaken for the hold timer above it.
         if (restEndAt > 0 && restExId == ex.id) item {
-            RestChip(restEndAt, restNow, onCancelRest, Modifier.padding(top = 6.dp))
+            RestChip(
+                restEndAt, restNow, onCancelRest, Modifier.padding(top = 6.dp),
+                label = stringResource(R.string.rest_label),
+            )
         }
         item {
             OutlinedButton(
                 { editing = true },
                 Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(16.dp),
-            ) { Text(stringResource(if (ex.cardio) R.string.update_duration else R.string.update_weight)) }
+            ) { Text(stringResource(when { ex.cardio -> R.string.update_duration; ex.timed -> R.string.update_hold; else -> R.string.update_weight })) }
         }
-        item { ChartCard(history, ex.unit, note = !ex.cardio) }
+        item { ChartCard(history, ex.unit, note = !ex.cardio && !ex.timed) }
         items(history.reversed(), key = { it.date }) { h -> HistoryRow(h, ex.unit) }
     }
     if (editing) ExerciseDialog(ex, store.data.defaults, onDismiss = { editing = false }) { e ->
@@ -1745,9 +1831,12 @@ fun ExerciseDialog(initial: Exercise?, defaults: ExerciseDefaults, onDismiss: ()
     var weight by remember { mutableStateOf(initial?.weight ?: defaults.weight ?: "") }
     var seat by remember { mutableStateOf(initial?.seat ?: "") }
     var notes by remember { mutableStateOf(initial?.notes ?: "") }
-    var cardio by remember { mutableStateOf(initial?.cardio ?: false) }
+    var kind by remember { mutableIntStateOf(if (initial?.timed == true) 2 else if (initial?.cardio == true) 1 else 0) }
     var minutes by remember { mutableStateOf(initial?.minutes?.takeIf { it > 0 }?.toString() ?: "") }
     var intensity by remember { mutableStateOf(initial?.intensity ?: "") }
+    var hold by remember { mutableStateOf(initial?.holdSeconds?.takeIf { it > 0 }?.toString() ?: "") }
+    val cardio = kind == 1
+    val timed = kind == 2
 
     // Per-set breakdown, opened by the icon inside the Reps / Weight field.
     var repsSplit by remember { mutableStateOf(initial != null && initial.sets > 1 && initial.repsPerSet.isNotEmpty()) }
@@ -1768,8 +1857,11 @@ fun ExerciseDialog(initial: Exercise?, defaults: ExerciseDefaults, onDismiss: ()
     }
 
     val minutesN = minutes.trim().toIntOrNull()
+    val holdN = hold.trim().toIntOrNull()
     // Weight accepts any text ("3,75 PWR", "+"); a blank one means bodyweight.
-    val valid = name.isNotBlank() && (!cardio || (minutesN != null && minutesN > 0))
+    val valid = name.isNotBlank() &&
+        (!cardio || (minutesN != null && minutesN > 0)) &&
+        (!timed || (holdN != null && holdN in 1..MAX_TIMER_SECONDS))
 
     val canSplit = sets > 1
 
@@ -1821,30 +1913,46 @@ fun ExerciseDialog(initial: Exercise?, defaults: ExerciseDefaults, onDismiss: ()
         stringResource(R.string.save),
         onDismiss,
         onConfirm = {
-            val repValues = if (repsSplit) List(sets) { repAt(it) } else emptyList()
-            val weightValues = if (weightsSplit) List(sets) { weightAt(it).trim() } else emptyList()
+            // A hold exercise carries no load, reps or per-set breakdown; keep those fields empty.
+            val repValues = if (repsSplit && !timed) List(sets) { repAt(it) } else emptyList()
+            val weightValues = if (weightsSplit && !timed) List(sets) { weightAt(it).trim() } else emptyList()
             onSave(
                 Exercise(
                     initial?.id ?: newId(), name.trim(), sets,
-                    (repValues.firstOrNull() ?: reps).toString(),
+                    if (timed) "" else (repValues.firstOrNull() ?: reps).toString(),
                     // Split weights keep their per-set strings; the tracked number is derived from them.
-                    weightValues.firstOrNull() ?: weight.trim(),
-                    if (cardio) "" else seat.trim(), notes.trim(),
-                    cardio, minutesN ?: 0, intensity.trim(),
+                    if (timed) "" else weightValues.firstOrNull() ?: weight.trim(),
+                    if (cardio || timed) "" else seat.trim(), notes.trim(),
+                    cardio, if (timed) 0 else minutesN ?: 0, if (timed) "" else intensity.trim(),
                     repsPerSet = repValues,
                     weightsPerSet = weightValues,
+                    timed = timed, holdSeconds = holdN ?: 0,
                 )
             )
         },
         confirmEnabled = valid,
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Segmented(listOf(stringResource(R.string.strength), stringResource(R.string.cardio)), if (cardio) 1 else 0) { cardio = it == 1 }
+            Segmented(
+                listOf(stringResource(R.string.strength), stringResource(R.string.cardio), stringResource(R.string.hold)),
+                kind,
+            ) { kind = it }
             LabeledField(
                 name, { name = it },
                 stringResource(if (cardio) R.string.exercise_cardio_hint else R.string.name),
             )
-            if (cardio) {
+            if (timed) {
+                // Sets and hold seconds share one row; a hold has no per-set breakdown.
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(0.85f)) {
+                        setsHeader(Modifier)
+                        WheelCard(sets, setRange, ::resizeSets)
+                    }
+                    Column(Modifier.weight(1.15f)) {
+                        LabeledField(hold, { hold = it }, stringResource(R.string.hold_sec), keyboard = KeyboardType.Number)
+                    }
+                }
+            } else if (cardio) {
                 LabeledField(minutes, { minutes = it }, stringResource(R.string.duration_min), keyboard = KeyboardType.Number)
                 LabeledField(intensity, { intensity = it }, stringResource(R.string.intensity))
             } else if (!repsSplit && !weightsSplit) {
@@ -1906,7 +2014,7 @@ fun ExerciseDialog(initial: Exercise?, defaults: ExerciseDefaults, onDismiss: ()
                     }, "kg")
                 }
             }
-            if (!cardio) LabeledField(seat, { seat = it }, stringResource(R.string.seat_adjustment))
+            if (!cardio && !timed) LabeledField(seat, { seat = it }, stringResource(R.string.seat_adjustment))
             LabeledField(notes, { notes = it }, stringResource(R.string.other_adjustments),
                 singleLine = false, minLines = 2)
         }

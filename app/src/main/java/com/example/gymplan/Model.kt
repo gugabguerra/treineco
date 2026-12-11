@@ -23,6 +23,8 @@ data class Exercise(
     val intensity: String = "", // cardio: speed / incline / level, free text
     val repsPerSet: List<Int> = emptyList(),      // empty: every set uses [reps]
     val weightsPerSet: List<String> = emptyList(), // empty: every set uses [weight]
+    val timed: Boolean = false,      // hold exercise: seconds per rep are the key value (plank)
+    val holdSeconds: Int = 0,        // hold per rep; [sets] counts the reps
 )
 
 private val leadingNumRegex = Regex("""^\s*(\d+(?:[.,]\d+)?)""")
@@ -31,14 +33,16 @@ private val leadingNumRegex = Regex("""^\s*(\d+(?:[.,]\d+)?)""")
 fun leadingNum(s: String): Double? =
     leadingNumRegex.find(s)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()
 
-/** The number whose evolution we track: the heaviest set's leading number, or duration for cardio. */
-val Exercise.tracked get() =
-    if (cardio) minutes.toDouble()
-    else weightsPerSet.mapNotNull(::leadingNum).maxOrNull() ?: leadingNum(weight) ?: 0.0
+/** The number whose evolution we track: the hold seconds, cardio duration, or heaviest set. */
+val Exercise.tracked get() = when {
+    timed -> holdSeconds.toDouble()
+    cardio -> minutes.toDouble()
+    else -> weightsPerSet.mapNotNull(::leadingNum).maxOrNull() ?: leadingNum(weight) ?: 0.0
+}
 
 /** True when there is a load to show: a numeric weight, or text ("PWR") standing in for one. */
 val Exercise.hasLoad get() = cardio || tracked > 0.0 || weight.isNotBlank() && leadingNum(weight) == null
-val Exercise.unit get() = if (cardio) "min" else "kg"
+val Exercise.unit get() = if (timed) "s" else if (cardio) "min" else "kg"
 
 /** Training-list reps: "10" for one set, "× 10" when sets is 1, "3 × 10", or "12 / 10 / 8" when reps vary. */
 fun Exercise.cardReps(): String = when {
@@ -187,9 +191,9 @@ fun Data.upsertExercise(planId: Long, e: Exercise, now: Long = System.currentTim
     val plan = plans.first { it.id == planId }
     val old = plan.exercises.find { it.id == e.id }
     val exs = if (old != null) plan.exercises.map { if (it.id == e.id) e else it } else plan.exercises + e
-    val h = if (old?.tracked == e.tracked && old.cardio == e.cardio) history
+    val h = if (old?.tracked == e.tracked && old.cardio == e.cardio && old.timed == e.timed) history
     else history + (e.id to history[e.id].orEmpty() + WeightEntry(now, e.tracked))
-    val defs = if (old == null && !e.cardio) ExerciseDefaults(e.sets, e.reps, e.weight.ifBlank { null }) else defaults
+    val defs = if (old == null && !e.cardio && !e.timed) ExerciseDefaults(e.sets, e.reps, e.weight.ifBlank { null }) else defaults
     return upsertPlan(plan.copy(exercises = exs)).copy(history = h, defaults = defs)
 }
 
@@ -263,6 +267,7 @@ fun Data.toJson(): String = JSONObject()
             JSONObject().put("id", e.id).put("name", e.name).put("sets", e.sets).put("reps", e.reps)
                 .put("weight", e.weight).put("seat", e.seat).put("notes", e.notes)
                 .put("cardio", e.cardio).put("minutes", e.minutes).put("intensity", e.intensity)
+                .put("timed", e.timed).put("holdSeconds", e.holdSeconds)
                 .put("repsPerSet", JSONArray(e.repsPerSet))
                 .put("weightsPerSet", JSONArray(e.weightsPerSet))
         }))
@@ -298,6 +303,7 @@ fun parseData(s: String): Data {
                     e.optBoolean("cardio"), e.optInt("minutes"), e.optString("intensity"),
                     repsPerSet = e.optJSONArray("repsPerSet")?.let { a -> List(a.length()) { a.optInt(it) } }.orEmpty(),
                     weightsPerSet = e.optJSONArray("weightsPerSet")?.let { a -> List(a.length()) { weightText(a.opt(it)) } }.orEmpty(),
+                    timed = e.optBoolean("timed"), holdSeconds = e.optInt("holdSeconds"),
                 )
             }.orEmpty())
         }.orEmpty(),
