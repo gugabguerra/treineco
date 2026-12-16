@@ -3,6 +3,14 @@
 All notable changes to Treineco. Newest first; versions match the git tags and the root `VERSION`
 file.
 
+## [Unreleased]
+
+### Removed
+
+- The automatic rest countdown that started when an exercise was marked done, with its Settings
+  → *Rest timer* entry; use the Timer tab instead. Backups from 0.7.0 still import; their
+  `restSeconds` value is ignored.
+
 ## [0.7.0] - 2026-12-11
 
 ### Added

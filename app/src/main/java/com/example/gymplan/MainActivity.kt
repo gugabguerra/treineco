@@ -228,62 +228,36 @@ fun App(store: Store) {
     LaunchedEffect(now) { if (store.data.expireDone(now) !== store.data) store.update { it.expireDone(now) } }
     BackHandler(enabled = ex != null) { exId = null }
 
-    // Countdown timers, hoisted here so they outlive tab switches and rotations.
-    var restEndAt by rememberSaveable { mutableLongStateOf(0L) } // auto rest countdown; 0 = idle
-    var restExId by rememberSaveable { mutableStateOf<Long?>(null) } // the exercise its chip sits under
+    // The Timer tab's countdown, hoisted here so it outlives tab switches and rotations.
     var manualTimer by rememberSaveable(stateSaver = ManualTimerSaver) { mutableStateOf(ManualTimer()) }
     var selSeconds by rememberSaveable { mutableIntStateOf(store.data.manualSeconds) }
 
-    // Tick every 200 ms only while something counts, so idle screens don't burn battery. The
+    // Tick every 200 ms only while the countdown runs, so idle screens don't burn battery. The
     // effect restarts whenever the running state flips, so it never acts on a stale timer.
     val ctx = LocalContext.current
     var tickNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val manualRunning = manualTimer.phase == TimerPhase.RUNNING
-    LaunchedEffect(manualRunning, restEndAt > 0) {
-        if (manualRunning || restEndAt > 0) {
+    LaunchedEffect(manualRunning) {
+        if (manualRunning) {
             while (true) {
                 val t = System.currentTimeMillis()
                 tickNow = t
-                if (manualRunning) manualTimer = manualTimer.tick(t)
+                manualTimer = manualTimer.tick(t)
                 delay(200)
             }
         }
     }
     // Buzz exactly once per manual run: the effect keys on the phase, DONE fires it a single time.
     LaunchedEffect(manualTimer.phase) { if (manualTimer.phase == TimerPhase.DONE) vibrateDone(ctx) }
-    // The rest chip lives in a scrolling list, so the end-of-countdown side effects live here:
-    // vibrate once, then hide the chip a few seconds later. Cancelling changes the key and stops it.
-    LaunchedEffect(restEndAt) {
-        if (restEndAt > 0) {
-            var t = System.currentTimeMillis()
-            while (t < restEndAt) {
-                delay(100)
-                t = System.currentTimeMillis()
-            }
-            vibrateDone(ctx)
-            delay(5_000)
-            restEndAt = 0
-            restExId = null
-        }
-    }
-
-    // The rest countdown starts whenever an exercise is marked done, from any screen.
-    fun startRest(id: Long) {
-        restEndAt = System.currentTimeMillis() + store.data.restSeconds * 1000L
-        restExId = id
-    }
 
     if (plan != null && ex != null) ExerciseScreen(
-        store, plan, ex, now, onBack = { exId = null }, startRest = { startRest(ex.id) },
-        restEndAt = restEndAt, restExId = restExId, restNow = tickNow,
-        onCancelRest = { restEndAt = 0; restExId = null },
+        store, plan, ex, now, onBack = { exId = null },
     ) else HomeScreen(
         store, tab, plan, now,
         onTab = { tab = it }, onSelectPlan = { planId = it }, onOpen = { exId = it },
-        startRest = { id -> startRest(id) }, tickNow = tickNow,
+        tickNow = tickNow,
         timer = manualTimer, onTimer = { manualTimer = it },
         selSeconds = selSeconds, onSelSeconds = { selSeconds = it },
-        restEndAt = restEndAt, restExId = restExId, onCancelRest = { restEndAt = 0; restExId = null },
     )
 }
 
@@ -305,20 +279,16 @@ fun rememberNow(): Long {
 fun HomeScreen(
     store: Store, tab: Int, plan: Plan?, now: Long,
     onTab: (Int) -> Unit, onSelectPlan: (Long) -> Unit, onOpen: (Long) -> Unit,
-    startRest: (Long) -> Unit, tickNow: Long,
+    tickNow: Long,
     timer: ManualTimer, onTimer: (ManualTimer) -> Unit,
     selSeconds: Int, onSelSeconds: (Int) -> Unit,
-    restEndAt: Long, restExId: Long?, onCancelRest: () -> Unit,
 ) {
     var dialog by remember { mutableStateOf<String?>(null) }
     Box(Modifier.fillMaxSize()) {
         // Material fade-through between top-level destinations.
         Crossfade(tab, animationSpec = tween(180), label = "tab") { t ->
             when (t) {
-                0 -> PlansTab(
-                    store, plan, now, onSelectPlan, onOpen, onDialog = { dialog = it }, startRest = startRest,
-                    restEndAt = restEndAt, restExId = restExId, restNow = tickNow, onCancelRest = onCancelRest,
-                )
+                0 -> PlansTab(store, plan, now, onSelectPlan, onOpen, onDialog = { dialog = it })
                 1 -> BodyTab(store)
                 2 -> TimerTab(store, timer, tickNow, selSeconds, onSelSeconds, onTimer)
                 else -> SettingsTab(store)
@@ -371,8 +341,7 @@ fun HomeScreen(
 fun PlansTab(
     store: Store, plan: Plan?, now: Long,
     onSelectPlan: (Long) -> Unit, onOpen: (Long) -> Unit,
-    onDialog: (String) -> Unit, startRest: (Long) -> Unit,
-    restEndAt: Long, restExId: Long?, restNow: Long, onCancelRest: () -> Unit,
+    onDialog: (String) -> Unit,
 ) {
     val plans = store.data.plans
     val listState = rememberLazyListState()
@@ -434,18 +403,14 @@ fun PlansTab(
         if (plan.exercises.isEmpty()) item { Empty(stringResource(R.string.empty_no_exercises)) }
         items(order, key = { it.id }) { e ->
             val dragging = e.id == dragId
-            // The card and its rest chip move as one unit while reordering.
-            Column(
-                Modifier.then(if (dragging) Modifier.zIndex(1f).graphicsLayer {
-                    translationY = dragY
-                    scaleX = 1.03f
-                    scaleY = 1.03f
-                } else Modifier.animateItem())
-            ) {
             ExerciseCard(
                 e,
                 done = store.data.isDone(e.id, now),
-                modifier = Modifier,
+                modifier = if (dragging) Modifier.zIndex(1f).graphicsLayer {
+                    translationY = dragY
+                    scaleX = 1.03f
+                    scaleY = 1.03f
+                } else Modifier.animateItem(),
                 handle = Modifier
                     .pointerInput(e.id) {
                         // Drag only after holding the handle: a swipe over it scrolls the list instead
@@ -472,12 +437,7 @@ fun PlansTab(
                             },
                         )
                     },
-                onToggle = {
-                    // The rest countdown starts only when marking done, never when unmarking.
-                    val wasDone = store.data.isDone(e.id, now)
-                    store.update { it.toggleDone(e.id) }
-                    if (!wasDone) startRest(e.id)
-                },
+                onToggle = { store.update { it.toggleDone(e.id) } },
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     menu = e.id
@@ -490,11 +450,6 @@ fun PlansTab(
                     if (plans.size > 1) MenuAction(ImageVector.vectorResource(R.drawable.ic_arrow_forward), stringResource(R.string.clone_to_plan)) { toMove = e } else null,
                     MenuAction(ImageVector.vectorResource(R.drawable.ic_delete), stringResource(R.string.delete_exercise), destructive = true) { toDelete = e },
                 ))
-            }
-            // The rest chip sits right under the exercise that started it.
-            if (restEndAt > 0 && restExId == e.id) RestChip(
-                restEndAt, restNow, onCancelRest, Modifier.padding(top = 6.dp),
-            )
             }
         }
     }
@@ -754,43 +709,6 @@ fun HoldTimer(seconds: Int, timer: ManualTimer, now: Long, onTimer: (ManualTimer
     }
 }
 
-/** Inline chip with the rest countdown; sits under the exercise that started it. Purely visual:
- *  the vibrate-and-hide side effects live in App so they survive the chip scrolling away. */
-@Composable
-fun RestChip(
-    endAt: Long, now: Long, onCancel: () -> Unit, modifier: Modifier = Modifier, label: String? = null,
-) {
-    val left = (endAt - now).coerceAtLeast(0)
-    val expired = left <= 0
-    Row(
-        modifier.fillMaxWidth().padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        if (label != null) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, color = Muted, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.width(8.dp))
-        }
-        Icon(
-            ImageVector.vectorResource(if (expired) R.drawable.ic_check else R.drawable.ic_timer),
-            null, Modifier.size(18.dp), tint = if (expired) Accent else Muted,
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            fmtClock(if (expired) 0 else left),
-            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-            color = if (expired) Accent else Ink,
-        )
-        if (expired) {
-            Spacer(Modifier.width(8.dp))
-        } else {
-            Box(Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onCancel), contentAlignment = Alignment.Center) {
-                Icon(ImageVector.vectorResource(R.drawable.ic_close), stringResource(R.string.cancel), Modifier.size(16.dp), tint = Muted)
-            }
-        }
-    }
-}
-
 @Composable
 fun SettingsTab(store: Store) {
     val ctx = LocalContext.current
@@ -798,8 +716,6 @@ fun SettingsTab(store: Store) {
     val version = remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName.orEmpty() }
     var importPreview by remember { mutableStateOf<Data?>(null) }
     var notice by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var restDialog by remember { mutableStateOf(false) }
-    var restText by remember { mutableStateOf("") }
     // Plain JSON, same bytes as files/gym.json; the system picker grants access to one chosen file.
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
@@ -871,29 +787,6 @@ fun SettingsTab(store: Store) {
                 }
             }
         }
-        item { SectionLabel(stringResource(R.string.settings_rest)) }
-        item {
-            GlassCard(Modifier.padding(horizontal = 20.dp).fillMaxWidth(), padding = PaddingValues(vertical = 4.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                        .clickable {
-                            restText = store.data.restSeconds.toString()
-                            restDialog = true
-                        }
-                        .padding(horizontal = 16.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.settings_rest_duration), style = MaterialTheme.typography.titleMedium, color = Ink)
-                        Text(stringResource(R.string.settings_rest_hint), color = Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Text(
-                        fmtClock(store.data.restSeconds * 1000L), color = Accent,
-                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        }
         item { SectionLabel(stringResource(R.string.data)) }
         item {
             GlassCard(Modifier.padding(horizontal = 20.dp).fillMaxWidth(), padding = PaddingValues(vertical = 4.dp)) {
@@ -955,24 +848,6 @@ fun SettingsTab(store: Store) {
     notice?.let { (title, text) ->
         NoticeDialog(stringResource(title), stringResource(text)) { notice = null }
     }
-    if (restDialog) {
-        val typed = parseNum(restText)?.toLong()
-        val valid = typed != null && typed >= MIN_TIMER_SECONDS && typed <= MAX_TIMER_SECONDS
-        AppDialog(
-            stringResource(R.string.settings_rest), stringResource(R.string.save),
-            { restDialog = false },
-            { typed?.let { s -> store.update { d -> d.copy(restSeconds = coerceTimerSeconds(s.toInt())) } }; restDialog = false },
-            confirmEnabled = valid,
-        ) {
-            Column {
-                Field(restText, { restText = it }, stringResource(R.string.timer_seconds), keyboard = KeyboardType.Number)
-                if (valid) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(fmtClock(typed * 1000), color = Muted, style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-        }
-    }
 }
 
 // ---------- Exercise ----------
@@ -980,7 +855,6 @@ fun SettingsTab(store: Store) {
 @Composable
 fun ExerciseScreen(
     store: Store, plan: Plan, ex: Exercise, now: Long, onBack: () -> Unit,
-    startRest: (Long) -> Unit, restEndAt: Long, restExId: Long?, restNow: Long, onCancelRest: () -> Unit,
 ) {
     var editing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -1075,14 +949,10 @@ fun ExerciseScreen(
             val mod = Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(52.dp)
             val shape = RoundedCornerShape(16.dp)
             val toggle = {
-                // The rest countdown starts only when marking done, never when unmarking; marking
-                // done also interrupts a running hold countdown.
+                // Marking done (never unmarking) interrupts a running hold countdown.
                 val wasDone = store.data.isDone(ex.id, now)
                 store.update { it.toggleDone(ex.id) }
-                if (!wasDone) {
-                    startRest(ex.id)
-                    holdTimer = ManualTimer()
-                }
+                if (!wasDone) holdTimer = ManualTimer()
             }
             if (done) OutlinedButton(toggle, mod, shape = shape) {
                 Icon(ImageVector.vectorResource(R.drawable.ic_check), null, Modifier.size(20.dp))
@@ -1090,14 +960,6 @@ fun ExerciseScreen(
                 Text(stringResource(R.string.completed_undo), fontWeight = FontWeight.SemiBold)
             }
             else Button(toggle, mod, shape = shape) { Text(stringResource(R.string.mark_complete), fontWeight = FontWeight.SemiBold) }
-        }
-        // The rest chip sits under the mark-complete button on this screen too, labelled so the
-        // countdown is not mistaken for the hold timer above it.
-        if (restEndAt > 0 && restExId == ex.id) item {
-            RestChip(
-                restEndAt, restNow, onCancelRest, Modifier.padding(top = 6.dp),
-                label = stringResource(R.string.rest_label),
-            )
         }
         item {
             OutlinedButton(

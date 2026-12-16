@@ -72,7 +72,6 @@
     <string name="hold">Hold</string>
     <string name="hold_sec">Hold (s)</string>
     <string name="start_hold">Start hold</string>
-    <string name="rest_label">Rest</string>
     <string name="update_hold">Update hold / settings</string>
     <string name="exercise">Exercise</string>
     <string name="exercise_cardio_hint">Exercise (e.g. Treadmill)</string>
@@ -118,9 +117,6 @@
     <string name="lang_pt_br" translatable="false">Português BR</string>
     <string name="auto_clear_checks">Auto-clear checks</string>
     <string name="tick_hours_fmt">%1$d h</string>
-    <string name="settings_rest">Rest timer</string>
-    <string name="settings_rest_duration">Default rest time</string>
-    <string name="settings_rest_hint">Starts when you mark an exercise done</string>
     <string name="data">Data</string>
     <string name="export_data">Export data</string>
     <string name="import_data">Import data</string>

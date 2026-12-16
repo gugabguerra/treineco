@@ -79,8 +79,8 @@ const val DEFAULT_TICK_HOURS = 6
 /** Windows the Settings picker offers, in hours. */
 val TICK_HOURS_OPTIONS = listOf(3, 6, 12, 24)
 
-/** Default countdown durations in seconds: the rest timer's default and the manual timer's start. */
-const val DEFAULT_REST_SECONDS = 90
+/** Countdown durations in seconds: the manual timer's first start and its bounds. */
+const val DEFAULT_TIMER_SECONDS = 90
 const val MIN_TIMER_SECONDS = 1
 const val MAX_TIMER_SECONDS = 3600
 
@@ -93,8 +93,7 @@ data class Data(
     val done: Map<Long, Long> = emptyMap(), // exercise id -> epoch ms it was marked complete
     val defaults: ExerciseDefaults = ExerciseDefaults(),
     val tickHours: Int = DEFAULT_TICK_HOURS,
-    val restSeconds: Int = DEFAULT_REST_SECONDS,   // rest countdown started when an exercise is marked done
-    val manualSeconds: Int = DEFAULT_REST_SECONDS, // manual timer's last started duration
+    val manualSeconds: Int = DEFAULT_TIMER_SECONDS, // manual timer's last started duration
 )
 
 fun newId() = System.nanoTime()
@@ -278,7 +277,6 @@ fun Data.toJson(): String = JSONObject()
     .put("defaults", JSONObject().put("sets", defaults.sets).put("reps", defaults.reps)
         .apply { defaults.weight?.let { put("weight", it) } })
     .put("tickHours", tickHours)
-    .put("restSeconds", restSeconds)
     .put("manualSeconds", manualSeconds)
     .toString()
 
@@ -318,8 +316,7 @@ fun parseData(s: String): Data {
                 if (it.has("weight")) weightText(it.opt("weight")) else null)
         } ?: ExerciseDefaults(),
         tickHours = o.optInt("tickHours", DEFAULT_TICK_HOURS).takeIf { it > 0 } ?: DEFAULT_TICK_HOURS,
-        restSeconds = coerceTimerSeconds(o.optInt("restSeconds", DEFAULT_REST_SECONDS)),
-        manualSeconds = coerceTimerSeconds(o.optInt("manualSeconds", DEFAULT_REST_SECONDS)),
+        manualSeconds = coerceTimerSeconds(o.optInt("manualSeconds", DEFAULT_TIMER_SECONDS)),
     )
 }
 

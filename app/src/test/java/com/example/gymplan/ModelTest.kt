@@ -296,17 +296,18 @@ class ModelTest {
 
     @Test
     fun timerDurationsRoundTripAndClamp() {
-        val d = Data(restSeconds = 120, manualSeconds = 45)
-        assertEquals(120, parseData(d.toJson()).restSeconds)
+        val d = Data(manualSeconds = 45)
         assertEquals(45, parseData(d.toJson()).manualSeconds)
-        // Files from before the timer fields keep the defaults.
+        // Files from before the timer field keep the default.
         val old = parseData("""{"plans":[]}""")
-        assertEquals(DEFAULT_REST_SECONDS, old.restSeconds)
-        assertEquals(DEFAULT_REST_SECONDS, old.manualSeconds)
+        assertEquals(DEFAULT_TIMER_SECONDS, old.manualSeconds)
         // Out-of-range values clamp instead of breaking a run.
-        val wild = parseData("""{"plans":[],"restSeconds":99999,"manualSeconds":-5}""")
-        assertEquals(MAX_TIMER_SECONDS, wild.restSeconds)
-        assertEquals(MIN_TIMER_SECONDS, wild.manualSeconds)
+        assertEquals(MAX_TIMER_SECONDS, parseData("""{"plans":[],"manualSeconds":99999}""").manualSeconds)
+        assertEquals(MIN_TIMER_SECONDS, parseData("""{"plans":[],"manualSeconds":-5}""").manualSeconds)
+        // Files from 0.7.0 carry the removed rest-timer key; it is ignored and not written back.
+        val v070 = parseData("""{"plans":[],"restSeconds":120,"manualSeconds":60}""")
+        assertEquals(60, v070.manualSeconds)
+        assertFalse(v070.toJson().contains("restSeconds"))
     }
 
     @Test

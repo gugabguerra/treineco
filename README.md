@@ -73,9 +73,6 @@ Click a screen to open it full size. Single screens are in
   `done / total`. A plan's ticks clear automatically once its last tick is older than the
   auto-clear window (6 h by default; 3/6/12/24 h in Settings), or tap *Clear* to reset them right
   away.
-- Marking an exercise done also starts a rest countdown: a chip under that exercise's card shows
-  the time left and the phone buzzes when it ends. Marking another exercise restarts the countdown
-  under the new one; the default duration (1:30) is set in Settings → *Rest timer*.
 - A strength exercise with no weight (0 kg) shows no weight on the training list or its screen.
 
 **Timer**

@@ -72,7 +72,6 @@
     <string name="hold">Maintien</string>
     <string name="hold_sec">Maintien (s)</string>
     <string name="start_hold">Lancer le maintien</string>
-    <string name="rest_label">Repos</string>
     <string name="update_hold">Modifier le maintien / réglages</string>
     <string name="exercise">Exercice</string>
     <string name="exercise_cardio_hint">Exercice (ex. Tapis de course)</string>
@@ -112,9 +111,6 @@
     <string name="lang_system">Par défaut du système</string>
     <string name="auto_clear_checks">Effacement automatique</string>
     <string name="tick_hours_fmt">%1$d h</string>
-    <string name="settings_rest">Minuteur de repos</string>
-    <string name="settings_rest_duration">Temps de repos par défaut</string>
-    <string name="settings_rest_hint">Démarre quand vous marquez un exercice comme fait</string>
     <string name="data">Données</string>
     <string name="export_data">Exporter les données</string>
     <string name="import_data">Importer les données</string>
