@@ -3,6 +3,21 @@
 All notable changes to Treineco. Newest first; versions match the git tags and the root `VERSION`
 file.
 
+## [Unreleased]
+
+### Added
+
+- Completion log: every mark records the exercise's date and time only, shown as a last-completion
+  line, total count and a calendar dialog with completed days and times; unmarking removes that
+  entry.
+- Undo toast after marking an exercise complete: it lasts 3 seconds with a visible countdown and
+  an *Undo* button; marking from the exercise screen goes straight back to the list.
+- Plans show *Last completed: <date, time>* under *Exercises* once more than half the plan's
+  exercises were completed in one session, or *Not completed yet*.
+- The app opens on the first plan unless it was completed recently; after an hour or more away it
+  returns to the opening plan unless a countdown or manual timer is running or paused. The
+  selected plan card scrolls into view.
+
 ## [0.8.0] - 2026-12-16
 
 ### Removed

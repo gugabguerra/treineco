@@ -32,6 +32,8 @@
     <string name="clear">Repor</string>
     <string name="empty_no_exercises">Ainda não há exercícios. Toque em + para adicionar um.</string>
     <string name="drag_to_reorder">Segure e arraste para reordenar</string>
+    <string name="last_completed">Última conclusão: %s</string>
+    <string name="not_completed_yet">Ainda não concluído.</string>
 
     <!-- Corpo -->
     <string name="title_body">Corpo</string>
@@ -57,6 +59,16 @@
     <string name="adjustments">Ajustes</string>
     <string name="completed_undo">Concluído · anular</string>
     <string name="mark_complete">Marcar como concluído</string>
+    <string name="exercise_completed">%1$s concluído</string>
+    <string name="undo">Anular</string>
+    <string name="completion_log">Registo de conclusões</string>
+    <string name="completion_last">Última: %s</string>
+    <string name="no_completions">Ainda não há conclusões.</string>
+    <string name="open_completion_calendar">Abrir calendário de conclusões</string>
+    <string name="previous_month">Mês anterior</string>
+    <string name="next_month">Mês seguinte</string>
+    <string name="no_completions_this_month">Sem conclusões neste mês.</string>
+    <string name="month_year">%1$s de %2$d</string>
     <string name="update_weight">Atualizar carga / ajustes</string>
     <string name="update_duration">Atualizar duração / ajustes</string>
     <string name="evolution">Evolução</string>

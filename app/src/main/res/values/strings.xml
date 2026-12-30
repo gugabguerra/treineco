@@ -32,6 +32,8 @@
     <string name="clear">Clear</string>
     <string name="empty_no_exercises">No exercises yet. Tap + to add one.</string>
     <string name="drag_to_reorder">Hold and drag to reorder</string>
+    <string name="last_completed">Last completed: %s</string>
+    <string name="not_completed_yet">Not completed yet.</string>
 
     <!-- Body -->
     <string name="title_body">Body</string>
@@ -57,6 +59,16 @@
     <string name="adjustments">Adjustments</string>
     <string name="completed_undo">Completed · undo</string>
     <string name="mark_complete">Mark complete</string>
+    <string name="exercise_completed">%1$s completed</string>
+    <string name="undo">Undo</string>
+    <string name="completion_log">Completion log</string>
+    <string name="completion_last">Last: %s</string>
+    <string name="no_completions">No completions yet.</string>
+    <string name="open_completion_calendar">Open completion calendar</string>
+    <string name="previous_month">Previous month</string>
+    <string name="next_month">Next month</string>
+    <string name="no_completions_this_month">No completions this month.</string>
+    <string name="month_year">%1$s %2$d</string>
     <string name="update_weight">Update weight / settings</string>
     <string name="update_duration">Update duration / settings</string>
     <string name="evolution">Evolution</string>

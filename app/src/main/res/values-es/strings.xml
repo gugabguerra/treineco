@@ -32,6 +32,8 @@
     <string name="clear">Reiniciar</string>
     <string name="empty_no_exercises">Aún no hay ejercicios. Toca + para añadir uno.</string>
     <string name="drag_to_reorder">Mantén pulsado y arrastra para reordenar</string>
+    <string name="last_completed">Última vez completado: %s</string>
+    <string name="not_completed_yet">Aún no completado.</string>
 
     <!-- Cuerpo -->
     <string name="title_body">Cuerpo</string>
@@ -57,6 +59,16 @@
     <string name="adjustments">Ajustes</string>
     <string name="completed_undo">Completado · deshacer</string>
     <string name="mark_complete">Marcar como hecho</string>
+    <string name="exercise_completed">%1$s completado</string>
+    <string name="undo">Deshacer</string>
+    <string name="completion_log">Registro de finalizaciones</string>
+    <string name="completion_last">Última: %s</string>
+    <string name="no_completions">Aún no hay finalizaciones.</string>
+    <string name="open_completion_calendar">Abrir calendario de finalizaciones</string>
+    <string name="previous_month">Mes anterior</string>
+    <string name="next_month">Mes siguiente</string>
+    <string name="no_completions_this_month">No hay finalizaciones este mes.</string>
+    <string name="month_year">%1$s de %2$d</string>
     <string name="update_weight">Actualizar peso / ajustes</string>
     <string name="update_duration">Actualizar duración / ajustes</string>
     <string name="evolution">Evolución</string>

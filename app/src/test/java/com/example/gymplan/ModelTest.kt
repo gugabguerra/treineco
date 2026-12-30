@@ -1,11 +1,17 @@
 package com.example.gymplan
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
 
 class ModelTest {
     private val ex = Exercise(1, "Leg press", 4, "10", "80", "Seat 5", "Back pad 2")
@@ -343,5 +349,203 @@ class ModelTest {
             .upsertExercise(1, Exercise(1, "X", 1, "", "", "", "", cardio = true, minutes = 30), now = 0)
             .upsertExercise(1, Exercise(1, "X", 1, "", "", "", "", timed = true, holdSeconds = 30), now = 1)
         assertEquals("switching kind logs even when the number matches", 2, switched.history[1]?.size)
+    }
+
+    @Test
+    fun completionsRecordOnlyDateAndTimeForEveryKind() {
+        val uniform = ex.copy(id = 1, weight = "15", weightsPerSet = listOf(" 80 ", "80"))
+        val split = ex.copy(id = 2, weight = "70", weightsPerSet = listOf("70", " ", "65", "60", "55"))
+        val text = ex.copy(id = 3, weight = "3,75 PWR", weightsPerSet = emptyList())
+        val bodyweight = ex.copy(id = 4, weight = "", weightsPerSet = emptyList())
+        val cardio = Exercise(5, "Bike", 1, "", "", "", "", cardio = true, minutes = 25)
+        val hold = Exercise(6, "Plank", 2, "", "", "", "", timed = true, holdSeconds = 30)
+        var d = Data().upsertPlan(Plan(10, "A", listOf(uniform, split, text, bodyweight, cardio, hold)))
+        for (i in 1..6) d = d.toggleDone(i.toLong(), now = 99L + i)
+
+        for (i in 1..6) assertEquals(listOf(99L + i), d.completions[i.toLong()])
+    }
+
+    @Test
+    fun laterLoadEditsDoNotChangeOldCompletions() {
+        var d = Data().upsertPlan(Plan(10, "A", listOf(ex))).toggleDone(1, now = 100)
+        d = d.upsertExercise(10, ex.copy(weight = "95"), now = 200)
+        assertEquals(listOf(100L), d.completions[1])
+    }
+
+    @Test
+    fun unmarkAndUndoRemoveOnlyTheirCompletion() {
+        val hour = 3_600_000L
+        var d = Data(tickHours = 1).upsertPlan(Plan(10, "A", listOf(ex)))
+        d = d.toggleDone(1, now = 0)                 // first completion at 0
+        d = d.toggleDone(1, now = 2 * hour)          // expiry then second completion at 2 h
+        assertEquals(2, d.completions[1]?.size)
+
+        d = d.toggleDone(1, now = 2 * hour + 1)      // unmark removes only the 2 h entry
+        assertEquals(listOf(0L), d.completions[1])
+        assertEquals(emptyMap<Long, Long>(), d.done)
+
+        d = d.toggleDone(1, now = 4 * hour)
+        assertEquals(2, d.completions[1]?.size)
+        val undone = d.undoDone(1, 4 * hour)
+        assertEquals(listOf(0L), undone.completions[1])
+        assertEquals(emptyMap<Long, Long>(), undone.done)
+        assertSame(d, d.undoDone(1, 4 * hour + 1))
+        assertSame(d, d.undoDone(1, 0))
+
+        // Legacy ticks without a completion can still be unmarked.
+        val legacy = Data(plans = listOf(Plan(10, "A", listOf(ex))), done = mapOf(1L to 0L))
+        val unmarked = legacy.toggleDone(1, now = 1)
+        assertEquals(emptyMap<Long, Long>(), unmarked.done)
+        assertEquals(emptyMap<Long, List<Long>>(), unmarked.completions)
+    }
+
+    @Test
+    fun clearExpireDeleteAndClonesTreatCompletionsCorrectly() {
+        val a = ex.copy(id = 1); val b = ex.copy(id = 2)
+        var d = Data(tickHours = 1).upsertPlan(Plan(10, "A", listOf(a, b))).toggleDone(1, now = 0)
+        val cleared = d.clearDone(listOf(1))
+        assertTrue(cleared.done.isEmpty())
+        assertEquals(d.completions, cleared.completions)
+        val expired = d.expireDone(now = 3_600_000L)
+        assertTrue(expired.done.isEmpty())
+        assertEquals(d.completions, expired.completions)
+        assertEquals(d.completions, d.deleteExercise(10, 2).completions)
+        assertEquals(emptyMap<Long, List<Long>>(), d.deleteExercise(10, 1).completions)
+        assertEquals(emptyMap<Long, List<Long>>(), d.deletePlan(10).completions)
+
+        var next = 100L
+        d = d.upsertPlan(Plan(20, "B"))
+        val planClone = d.clonePlan(10, "A copy", now = 200) { next++ }
+        assertEquals(setOf(1L), planClone.completions.keys)
+        val exerciseClone = d.cloneExercise(10, 1, "A copy", now = 300, id = 200)
+        assertEquals(setOf(1L), exerciseClone.completions.keys)
+        val toPlanClone = d.cloneExerciseToPlan(10, 1, 20, now = 400, id = 300)
+        assertEquals(setOf(1L), toPlanClone.completions.keys)
+    }
+
+    @Test
+    fun completionsRoundTripAndOldFilesLoadWithoutThem() {
+        val hour = 3_600_000L
+        val start = 1_700_000_000_000L
+        val d = Data(tickHours = 1).upsertPlan(Plan(10, "A", listOf(ex)))
+            .toggleDone(1, now = start)
+            .toggleDone(1, now = start + 2 * hour)
+        assertEquals(d, parseData(d.toJson()))
+        assertTrue(d.toJson().contains("\"completions\""))
+        val old = parseData("""{"plans":[{"id":10,"name":"A","exercises":[]}]}""")
+        assertEquals(emptyMap<Long, List<Long>>(), old.completions)
+    }
+
+    @Test
+    fun oldCompletionObjectsReadTheirDatesAndIgnoreLoads() {
+        val json = """{"plans":[{"id":10,"name":"A","exercises":[
+            {"id":1,"name":"Leg press","sets":4,"reps":"10","weight":"80","seat":"","notes":""}]}],
+            "completions":{"1":[
+                {"date":1700000000000,"weight":"80","unit":"kg"},
+                {"date":1700003600000,"weight":"90","unit":"kg"}]}}"""
+        val d = parseData(json)
+        assertEquals(listOf(1_700_000_000_000L, 1_700_003_600_000L), d.completions[1])
+        val array = JSONObject(d.toJson()).getJSONObject("completions").getJSONArray("1")
+        assertEquals(2, array.length())
+        assertTrue(array.get(0) is Number)
+        assertTrue(array.get(1) is Number)
+    }
+
+    @Test
+    fun completionDaysGroupsByZoneDayWithAscendingTimes() {
+        val late = Instant.parse("2024-12-31T23:30:00Z").toEpochMilli()
+        val early = Instant.parse("2025-01-01T00:30:00Z").toEpochMilli()
+        assertEquals(
+            mapOf(
+                LocalDate.of(2024, 12, 31) to listOf(late),
+                LocalDate.of(2025, 1, 1) to listOf(early),
+            ),
+            completionDays(listOf(early, late), ZoneId.of("UTC")),
+        )
+        assertEquals(
+            mapOf(LocalDate.of(2024, 12, 31) to listOf(late, early)),
+            completionDays(listOf(early, late), ZoneId.of("America/Sao_Paulo")),
+        )
+    }
+
+    @Test
+    fun monthCellsFillsSixWeeksForLeapFebruary() {
+        val feb = YearMonth.of(2024, 2)
+        val monday = monthCells(feb, DayOfWeek.MONDAY)
+        assertEquals(42, monday.size)
+        assertEquals(listOf(null, null, null), monday.take(3))
+        assertEquals(LocalDate.of(2024, 2, 1), monday[3])
+        assertEquals(LocalDate.of(2024, 2, 29), monday[31])
+        assertTrue(monday.drop(32).all { it == null })
+
+        val sunday = monthCells(feb, DayOfWeek.SUNDAY)
+        assertEquals(42, sunday.size)
+        assertEquals(listOf(null, null, null, null), sunday.take(4))
+        assertEquals(LocalDate.of(2024, 2, 1), sunday[4])
+        assertEquals(LocalDate.of(2024, 2, 29), sunday[32])
+        assertTrue(sunday.drop(33).all { it == null })
+    }
+
+    @Test
+    fun lastCompletedNeedsMoreThanHalfAndPicksNewestQualifiedSession() {
+        val hour = 3_600_000L
+        val plan2 = Plan(10, "A", listOf(ex.copy(id = 1), ex.copy(id = 2)))
+        val plan3 = Plan(10, "A", listOf(ex.copy(id = 1), ex.copy(id = 2), ex.copy(id = 3)))
+
+        // Exactly half is not enough; both exercises is above half.
+        val half = Data(plans = listOf(plan2), completions = mapOf(1L to listOf(0L)))
+        assertNull(half.lastCompleted(plan2))
+        val both = Data(plans = listOf(plan2), completions = mapOf(
+            1L to listOf(0L),
+            2L to listOf(hour),
+        ))
+        assertEquals(hour, both.lastCompleted(plan2))
+
+        // Repeating one exercise in the session does not count it twice.
+        val repeated = Data(plans = listOf(plan3), completions = mapOf(
+            1L to listOf(0L, hour),
+        ))
+        assertNull(repeated.lastCompleted(plan3))
+
+        // A session across midnight stays together when the gap is under the window.
+        val across = Data(plans = listOf(plan2), completions = mapOf(
+            1L to listOf(23 * hour),
+            2L to listOf(25 * hour),
+        ))
+        assertEquals(25 * hour, across.lastCompleted(plan2))
+
+        // A newer partial session leaves the older complete session as the answer.
+        val olderComplete = Data(plans = listOf(plan2), completions = mapOf(
+            1L to listOf(0L),
+            2L to listOf(hour, 10 * hour),
+        ))
+        assertEquals(hour, olderComplete.lastCompleted(plan2))
+
+        val twoOfThree = Data(plans = listOf(plan3), completions = mapOf(
+            1L to listOf(0L),
+            2L to listOf(0L),
+        ))
+        assertEquals(0L, twoOfThree.lastCompleted(plan3))
+    }
+
+    @Test
+    fun openingPlanIdSkipsRecentAndEmptyPlans() {
+        val hour = 3_600_000L
+        val plan1 = Plan(10, "A", listOf(ex.copy(id = 1)))
+        val plan2 = Plan(20, "B", listOf(ex.copy(id = 2)))
+        val empty = Plan(30, "Empty")
+        val now = 100 * hour
+        fun data(vararg plans: Plan, completed: Map<Long, Long> = emptyMap()) = Data(
+            plans = plans.toList(),
+            tickHours = 6,
+            completions = completed.mapValues { (_, at) -> listOf(at) },
+        )
+
+        assertEquals(10L, data(plan1, plan2).openingPlanId(now))
+        assertEquals(20L, data(plan1, plan2, completed = mapOf(1L to now - hour)).openingPlanId(now))
+        assertEquals(10L, data(plan1, plan2, completed = mapOf(1L to now - hour, 2L to now - hour)).openingPlanId(now))
+        assertEquals(20L, data(empty, plan2).openingPlanId(now))
+        assertEquals(10L, data(plan1, plan2, completed = mapOf(1L to now - 6 * hour)).openingPlanId(now))
+        assertNull(Data().openingPlanId(now))
     }
 }

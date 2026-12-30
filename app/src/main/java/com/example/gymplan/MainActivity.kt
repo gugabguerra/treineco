@@ -16,11 +16,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.PathEffect
@@ -71,8 +79,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.painterResource
@@ -90,13 +100,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import java.io.File
 import java.text.DateFormat
+import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.TextStyle as JavaTextStyle
+import java.time.temporal.WeekFields
 import java.util.Date
 import java.util.Locale
 
@@ -187,6 +206,9 @@ fun AppTheme(content: @Composable () -> Unit) = MaterialTheme(
 
 fun fmt(d: Double) = if (d % 1.0 == 0.0) d.toLong().toString() else "%.1f".format(d)
 fun fmtDate(t: Long): String = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(t))
+fun fmtTime(t: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(t))
+fun fmtDateTime(t: Long): String =
+    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(t))
 fun parseNum(s: String) = s.trim().replace(',', '.').toDoubleOrNull()
 
 /** Values of a per-set breakdown, in order: 10, 10, 8 reads "10 / 10 / 8". */
@@ -201,6 +223,13 @@ fun Exercise.repsSummary(): String {
 val ManualTimerSaver = listSaver<ManualTimer, Long>(
     save = { listOf(it.phase.toLong(), it.endAt, it.remainingMs, it.totalMs) },
     restore = { ManualTimer(it[0].toInt(), it[1], it[2], it[3]) },
+)
+
+private data class UndoMark(val exId: Long, val at: Long)
+
+private val UndoMarkSaver = listSaver<UndoMark?, Long>(
+    save = { m -> if (m == null) emptyList() else listOf(m.exId, m.at) },
+    restore = { l -> if (l.isEmpty()) null else UndoMark(l[0], l[1]) },
 )
 
 /** Two short pulses when a countdown ends; VIBRATE is the app's only permission. */
@@ -218,8 +247,12 @@ fun vibrateDone(c: Context) {
 @Composable
 fun App(store: Store) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var planId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var planId by rememberSaveable { mutableStateOf<Long?>(store.data.openingPlanId(System.currentTimeMillis())) }
     var exId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var undoMark by rememberSaveable(stateSaver = UndoMarkSaver) { mutableStateOf<UndoMark?>(null) }
+    var undoNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var holdActive by rememberSaveable { mutableStateOf(false) }
+    var pausedAt by rememberSaveable { mutableLongStateOf(0L) }
     val plans = store.data.plans
     val plan = plans.find { it.id == planId } ?: plans.firstOrNull()
     val ex = plan?.exercises?.find { it.id == exId }
@@ -231,6 +264,64 @@ fun App(store: Store) {
     // The Timer tab's countdown, hoisted here so it outlives tab switches and rotations.
     var manualTimer by rememberSaveable(stateSaver = ManualTimerSaver) { mutableStateOf(ManualTimer()) }
     var selSeconds by rememberSaveable { mutableIntStateOf(store.data.manualSeconds) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> pausedAt = System.currentTimeMillis()
+                Lifecycle.Event.ON_START -> {
+                    val away = pausedAt
+                    pausedAt = 0L
+                    val t = System.currentTimeMillis()
+                    val timerActive = manualTimer.phase == TimerPhase.RUNNING ||
+                        manualTimer.phase == TimerPhase.PAUSED
+                    if (away > 0 && t - away >= 3_600_000L && !timerActive && !holdActive) {
+                        planId = store.data.openingPlanId(t)
+                        tab = 0
+                        exId = null
+                    }
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val toggleDone: (Long) -> Boolean = { id ->
+        val at = System.currentTimeMillis()
+        val marking = !store.data.isDone(id, at)
+        store.update { it.toggleDone(id, at) }
+        if (marking) {
+            undoNow = at
+            undoMark = UndoMark(id, at)
+        } else if (undoMark?.exId == id) {
+            undoMark = null
+        }
+        marking
+    }
+    val clearUndo = { undoMark = null }
+
+    val mark = undoMark
+    LaunchedEffect(mark, store.data.done) {
+        if (mark != null && store.data.done[mark.exId] != mark.at) undoMark = null
+    }
+    LaunchedEffect(mark) {
+        val m = mark ?: return@LaunchedEffect
+        while (true) {
+            val t = System.currentTimeMillis()
+            undoNow = t
+            val left = m.at + 3_000L - t
+            if (left <= 0) {
+                if (undoMark == m && store.data.done[m.exId] == m.at) {
+                    undoMark = null
+                }
+                break
+            }
+            delay(minOf(100L, left))
+        }
+    }
 
     // Tick every 200 ms only while the countdown runs, so idle screens don't burn battery. The
     // effect restarts whenever the running state flips, so it never acts on a stale timer.
@@ -250,15 +341,56 @@ fun App(store: Store) {
     // Buzz exactly once per manual run: the effect keys on the phase, DONE fires it a single time.
     LaunchedEffect(manualTimer.phase) { if (manualTimer.phase == TimerPhase.DONE) vibrateDone(ctx) }
 
-    if (plan != null && ex != null) ExerciseScreen(
-        store, plan, ex, now, onBack = { exId = null },
-    ) else HomeScreen(
-        store, tab, plan, now,
-        onTab = { tab = it }, onSelectPlan = { planId = it }, onOpen = { exId = it },
-        tickNow = tickNow,
-        timer = manualTimer, onTimer = { manualTimer = it },
-        selSeconds = selSeconds, onSelSeconds = { selSeconds = it },
-    )
+    Box(Modifier.fillMaxSize()) {
+        if (plan != null && ex != null) ExerciseScreen(
+            store, plan, ex, now, onBack = { exId = null },
+            // Marking goes straight back to the list, where the undo toast shows; unmarking stays.
+            onToggleDone = { if (toggleDone(ex.id)) exId = null },
+            onHoldActive = { holdActive = it },
+        ) else HomeScreen(
+            store, tab, plan, now,
+            onTab = { tab = it }, onSelectPlan = { planId = it }, onOpen = { exId = it },
+            onToggleDone = { toggleDone(it) },
+            onImport = clearUndo,
+            tickNow = tickNow,
+            timer = manualTimer, onTimer = { manualTimer = it },
+            selSeconds = selSeconds, onSelSeconds = { selSeconds = it },
+        )
+        // Rises and fades in, drops away on timeout or undo; a new mark replaces the old one. The travel
+        // is short so the toast never crosses the bottom bar.
+        AnimatedContent(
+            mark?.takeIf { store.data.done[it.exId] == it.at },
+            Modifier.align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = if (ex != null) 16.dp else 88.dp)
+                .fillMaxWidth(),
+            transitionSpec = {
+                (slideInVertically(tween(280, easing = FastOutSlowInEasing)) { it / 4 } + fadeIn(tween(200)))
+                    .togetherWith(slideOutVertically(tween(200, easing = FastOutLinearInEasing)) { it / 4 } + fadeOut(tween(160)))
+                    .using(null) // no size animation: it would clip the toast and its shadow
+            },
+            contentAlignment = Alignment.BottomCenter,
+            label = "undoToast",
+        ) { m ->
+            if (m == null) return@AnimatedContent
+            val left = (m.at + 3_000L - undoNow).coerceIn(0L, 3_000L)
+            // Remembered so the text survives the exit animation when the exercise was just deleted.
+            val name = remember(m) { plans.flatMap { it.exercises }.firstOrNull { it.id == m.exId }?.name.orEmpty() }
+            UndoToast(
+                name = name,
+                seconds = ((left.coerceAtLeast(1L) - 1) / 1000 + 1).toInt(),
+                onUndo = {
+                    // A toast that is already leaving must not undo or dismiss the one replacing it.
+                    if (undoMark == m) {
+                        store.update { it.undoDone(m.exId, m.at) }
+                        undoMark = null
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
 }
 
 /** Wall-clock time that ticks every minute, so time-based state (tick expiry) recomposes. */
@@ -279,6 +411,7 @@ fun rememberNow(): Long {
 fun HomeScreen(
     store: Store, tab: Int, plan: Plan?, now: Long,
     onTab: (Int) -> Unit, onSelectPlan: (Long) -> Unit, onOpen: (Long) -> Unit,
+    onToggleDone: (Long) -> Unit, onImport: () -> Unit,
     tickNow: Long,
     timer: ManualTimer, onTimer: (ManualTimer) -> Unit,
     selSeconds: Int, onSelSeconds: (Int) -> Unit,
@@ -288,10 +421,10 @@ fun HomeScreen(
         // Material fade-through between top-level destinations.
         Crossfade(tab, animationSpec = tween(180), label = "tab") { t ->
             when (t) {
-                0 -> PlansTab(store, plan, now, onSelectPlan, onOpen, onDialog = { dialog = it })
+                0 -> PlansTab(store, plan, now, onSelectPlan, onOpen, onToggleDone, onDialog = { dialog = it })
                 1 -> BodyTab(store)
                 2 -> TimerTab(store, timer, tickNow, selSeconds, onSelSeconds, onTimer)
-                else -> SettingsTab(store)
+                else -> SettingsTab(store, onImport)
             }
         }
         // The add button belongs to the two data tabs; Timer and Settings hide it.
@@ -340,7 +473,7 @@ fun HomeScreen(
 @Composable
 fun PlansTab(
     store: Store, plan: Plan?, now: Long,
-    onSelectPlan: (Long) -> Unit, onOpen: (Long) -> Unit,
+    onSelectPlan: (Long) -> Unit, onOpen: (Long) -> Unit, onToggleDone: (Long) -> Unit,
     onDialog: (String) -> Unit,
 ) {
     val plans = store.data.plans
@@ -400,6 +533,16 @@ fun PlansTab(
                 }
             }
         }
+        if (plan.exercises.isNotEmpty()) item {
+            val last = store.data.lastCompleted(plan)
+            Text(
+                if (last == null) stringResource(R.string.not_completed_yet)
+                else stringResource(R.string.last_completed, fmtDateTime(last)),
+                Modifier.padding(horizontal = 20.dp),
+                color = Muted,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
         if (plan.exercises.isEmpty()) item { Empty(stringResource(R.string.empty_no_exercises)) }
         items(order, key = { it.id }) { e ->
             val dragging = e.id == dragId
@@ -437,7 +580,7 @@ fun PlansTab(
                             },
                         )
                     },
-                onToggle = { store.update { it.toggleDone(e.id) } },
+                onToggle = { onToggleDone(e.id) },
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     menu = e.id
@@ -710,7 +853,7 @@ fun HoldTimer(seconds: Int, timer: ManualTimer, now: Long, onTimer: (ManualTimer
 }
 
 @Composable
-fun SettingsTab(store: Store) {
+fun SettingsTab(store: Store, onImport: () -> Unit) {
     val ctx = LocalContext.current
     val current = remember { Lang.get(ctx) }
     val version = remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName.orEmpty() }
@@ -830,6 +973,7 @@ fun SettingsTab(store: Store) {
             onDismiss = { importPreview = null },
             onConfirm = {
                 store.update { d }
+                onImport()
                 importPreview = null
                 notice = R.string.import_title to R.string.import_done
             },
@@ -855,9 +999,11 @@ fun SettingsTab(store: Store) {
 @Composable
 fun ExerciseScreen(
     store: Store, plan: Plan, ex: Exercise, now: Long, onBack: () -> Unit,
+    onToggleDone: () -> Unit, onHoldActive: (Boolean) -> Unit,
 ) {
     var editing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var calendarOpen by rememberSaveable(ex.id) { mutableStateOf(false) }
     val history = store.data.history[ex.id].orEmpty()
     val done = store.data.isDone(ex.id, now)
     // The hold countdown runs on the same ManualTimer engine as the Timer tab, kept here so it
@@ -865,11 +1011,17 @@ fun ExerciseScreen(
     var holdTimer by rememberSaveable(stateSaver = ManualTimerSaver) { mutableStateOf(ManualTimer()) }
     var holdNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val holdRunning = holdTimer.phase == TimerPhase.RUNNING
+    fun updateHoldTimer(timer: ManualTimer) {
+        holdTimer = timer
+        onHoldActive(timer.phase == TimerPhase.RUNNING || timer.phase == TimerPhase.PAUSED)
+    }
+    SideEffect { onHoldActive(holdTimer.phase == TimerPhase.RUNNING || holdTimer.phase == TimerPhase.PAUSED) }
+    DisposableEffect(Unit) { onDispose { onHoldActive(false) } }
     LaunchedEffect(holdRunning) {
         if (holdRunning) while (true) {
             val t = System.currentTimeMillis()
             holdNow = t
-            holdTimer = holdTimer.tick(t)
+            updateHoldTimer(holdTimer.tick(t))
             delay(200)
         }
     }
@@ -899,7 +1051,7 @@ fun ExerciseScreen(
                         Text(pluralStringResource(R.plurals.sets_count, ex.sets, ex.sets),
                             color = Muted, style = MaterialTheme.typography.bodyMedium)
                         Spacer(Modifier.height(16.dp))
-                        HoldTimer(ex.holdSeconds, holdTimer, holdNow) { holdTimer = it }
+                        HoldTimer(ex.holdSeconds, holdTimer, holdNow) { updateHoldTimer(it) }
                     }
                     ex.cardio -> {
                         Text(stringResource(R.string.duration), color = Muted,
@@ -948,18 +1100,12 @@ fun ExerciseScreen(
         item {
             val mod = Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(52.dp)
             val shape = RoundedCornerShape(16.dp)
-            val toggle = {
-                // Marking done (never unmarking) interrupts a running hold countdown.
-                val wasDone = store.data.isDone(ex.id, now)
-                store.update { it.toggleDone(ex.id) }
-                if (!wasDone) holdTimer = ManualTimer()
-            }
-            if (done) OutlinedButton(toggle, mod, shape = shape) {
+            if (done) OutlinedButton(onToggleDone, mod, shape = shape) {
                 Icon(ImageVector.vectorResource(R.drawable.ic_check), null, Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.completed_undo), fontWeight = FontWeight.SemiBold)
             }
-            else Button(toggle, mod, shape = shape) { Text(stringResource(R.string.mark_complete), fontWeight = FontWeight.SemiBold) }
+            else Button(onToggleDone, mod, shape = shape) { Text(stringResource(R.string.mark_complete), fontWeight = FontWeight.SemiBold) }
         }
         item {
             OutlinedButton(
@@ -967,6 +1113,9 @@ fun ExerciseScreen(
                 Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(16.dp),
             ) { Text(stringResource(when { ex.cardio -> R.string.update_duration; ex.timed -> R.string.update_hold; else -> R.string.update_weight })) }
+        }
+        item {
+            CompletionLogCard(store.data.completions[ex.id].orEmpty()) { calendarOpen = true }
         }
         item { ChartCard(history, ex.unit, note = !ex.cardio && !ex.timed) }
         items(history.reversed(), key = { it.date }) { h -> HistoryRow(h, ex.unit) }
@@ -979,6 +1128,9 @@ fun ExerciseScreen(
         store.update { it.deleteExercise(plan.id, ex.id) }
         onBack()
     }
+    if (calendarOpen) CompletionCalendarDialog(
+        ex.name, store.data.completions[ex.id].orEmpty(), onDismiss = { calendarOpen = false },
+    )
 }
 
 // ---------- Plan selector ----------
@@ -988,10 +1140,17 @@ fun ExerciseScreen(
 @Composable
 fun PlanCards(plans: List<Plan>, selected: Plan?, doneOf: (Plan) -> Int, onSelect: (Long) -> Unit, onDialog: (String) -> Unit) {
     val haptic = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
     var menu by remember { mutableStateOf<Long?>(null) }
     val shape = RoundedCornerShape(20.dp)
     val card = Modifier.width(148.dp).heightIn(min = 96.dp)
-    LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    LaunchedEffect(selected?.id, plans) {
+        val i = plans.indexOfFirst { it.id == selected?.id }
+        if (i >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.index == i }) {
+            listState.animateScrollToItem(i)
+        }
+    }
+    LazyRow(state = listState, contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         items(plans, key = { it.id }) { p ->
             val on = p.id == selected?.id
             val n = p.exercises.size
@@ -1055,13 +1214,16 @@ fun GlassCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    onClickLabel: String? = null,
     padding: PaddingValues = PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(20.dp)
     Column(
         modifier.clip(shape).background(Glass).border(1.dp, GlassBorder, shape)
-            .then(if (onClick != null) Modifier.combinedClickable(onLongClick = onLongClick, onClick = onClick) else Modifier)
+            .then(if (onClick != null) Modifier.combinedClickable(
+                onClickLabel = onClickLabel, role = Role.Button, onLongClick = onLongClick, onClick = onClick,
+            ) else Modifier)
             .padding(padding),
         content = content,
     )
@@ -1217,6 +1379,33 @@ fun BottomBar(tab: Int, onTab: (Int) -> Unit, modifier: Modifier, onAdd: (() -> 
 }
 
 @Composable
+fun UndoToast(name: String, seconds: Int, onUndo: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(20.dp)
+    Row(
+        modifier.shadow(12.dp, shape).clip(shape).background(Color(0xFF131B3A))
+            .border(1.dp, GlassBorder, shape)
+            .padding(start = 16.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.exercise_completed, name),
+            Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            seconds.toString(),
+            Modifier.padding(horizontal = 8.dp),
+            color = Muted,
+            style = MaterialTheme.typography.labelLarge,
+        )
+        TextButton(
+            onClick = onUndo,
+            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+        ) { Text(stringResource(R.string.undo), fontWeight = FontWeight.SemiBold) }
+    }
+}
+
+@Composable
 fun NavItem(icon: ImageVector, label: String, selected: Boolean, onClick: () -> Unit) = Row(
     // 12dp side padding keeps four items plus the add button inside narrow screens.
     Modifier.clip(CircleShape).background(if (selected) Accent.copy(alpha = 0.15f) else Color.Transparent)
@@ -1278,6 +1467,216 @@ fun ChartCard(entries: List<WeightEntry>, unit: String = "kg", note: Boolean = f
         }
     }
     Text("${fmt(min)} $unit", style = MaterialTheme.typography.labelSmall, color = Muted)
+}
+
+@Composable
+fun CompletionLogCard(entries: List<Long>, onOpen: () -> Unit) {
+    val hasEntries = entries.isNotEmpty()
+    GlassCard(
+        Modifier.padding(horizontal = 20.dp).fillMaxWidth(),
+        onClick = if (hasEntries) onOpen else null,
+        onClickLabel = if (hasEntries) stringResource(R.string.open_completion_calendar) else null,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.completion_log), style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    if (hasEntries) stringResource(R.string.completion_last, fmtDateTime(entries.max()))
+                    else stringResource(R.string.no_completions),
+                    color = Muted, style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (hasEntries) Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "${entries.size}×", style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Icon(
+                    ImageVector.vectorResource(R.drawable.ic_calendar), null,
+                    Modifier.size(24.dp), tint = Accent,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalendarDayCell(
+    day: LocalDate?, times: List<Long>, isToday: Boolean, isSelected: Boolean, onSelect: (LocalDate) -> Unit, modifier: Modifier,
+) {
+    if (day == null) {
+        Box(modifier)
+        return
+    }
+    val completed = times.isNotEmpty()
+    val description = if (completed) {
+        stringResource(R.string.exercise_completed, fmtDate(times.first()))
+    } else ""
+    Box(
+        modifier.then(
+            if (completed) Modifier.clip(CircleShape)
+                .clickable { onSelect(day) }
+                .semantics {
+                    contentDescription = description
+                    selected = isSelected
+                }
+            else Modifier
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.fillMaxSize().padding(2.dp).clip(CircleShape)
+                .background(if (completed) Accent else Color.Transparent)
+                .then(when {
+                    isSelected -> Modifier.border(2.dp, Ink, CircleShape) // the day the line below describes
+                    isToday && !completed -> Modifier.border(1.dp, Muted, CircleShape)
+                    else -> Modifier
+                }),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                day.dayOfMonth.toString(),
+                color = when {
+                    completed -> OnAccent
+                    isToday -> Ink
+                    else -> Muted
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (completed) FontWeight.SemiBold else FontWeight.Normal,
+            )
+        }
+    }
+}
+
+@Composable
+fun CompletionCalendarDialog(exerciseName: String, log: List<Long>, onDismiss: () -> Unit) {
+    val zone = remember { ZoneId.systemDefault() }
+    val locale = Locale.getDefault()
+    val today = remember { LocalDate.now(zone) }
+    val currentMonth = remember(today) { YearMonth.from(today) }
+    val days = remember(log, zone) { completionDays(log, zone) }
+    fun latestDayIn(month: YearMonth) = days.keys.filter { YearMonth.from(it) == month }.maxOrNull()
+    val latestMonth = remember(log, zone) {
+        log.maxOrNull()?.let { YearMonth.from(Instant.ofEpochMilli(it).atZone(zone)) } ?: currentMonth
+    }
+    val firstMonth = remember(log, zone) {
+        log.minOrNull()?.let { YearMonth.from(Instant.ofEpochMilli(it).atZone(zone)) } ?: currentMonth
+    }
+    var monthText by rememberSaveable { mutableStateOf(latestMonth.toString()) }
+    val month = remember(monthText) { YearMonth.parse(monthText) }
+    var selectedText by rememberSaveable { mutableStateOf(latestDayIn(latestMonth)?.toString().orEmpty()) }
+    val selected = selectedText.takeIf { it.isNotEmpty() }?.let(LocalDate::parse)
+    val firstDay = remember(locale) { WeekFields.of(locale).firstDayOfWeek }
+    val weekdays = remember(firstDay, locale) {
+        (0..6).map {
+            DayOfWeek.of((firstDay.value - 1 + it) % 7 + 1)
+                .getDisplayName(JavaTextStyle.NARROW, locale).uppercase(locale)
+        }
+    }
+    fun goTo(target: YearMonth) {
+        monthText = target.toString()
+        selectedText = latestDayIn(target)?.toString().orEmpty()
+    }
+    val monthName = month.atDay(1).month.getDisplayName(JavaTextStyle.FULL_STANDALONE, locale)
+    val monthHasCompletions = days.keys.any { YearMonth.from(it) == month }
+    val selectedTimes = selected?.let { days[it] }.orEmpty()
+    val details = when {
+        !monthHasCompletions -> stringResource(R.string.no_completions_this_month)
+        selected != null && selectedTimes.isNotEmpty() ->
+            fmtDate(selectedTimes.first()) + " · " + selectedTimes.joinToString(", ") { fmtTime(it) }
+        else -> ""
+    }
+    val shape = RoundedCornerShape(28.dp)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.border(1.dp, GlassBorder, shape),
+        shape = shape,
+        containerColor = DialogBg,
+        titleContentColor = Ink,
+        textContentColor = Ink.copy(alpha = 0.85f),
+        title = { Text(exerciseName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { goTo(month.minusMonths(1)) },
+                        enabled = month > firstMonth,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            ImageVector.vectorResource(R.drawable.ic_arrow_back),
+                            stringResource(R.string.previous_month),
+                            tint = if (month > firstMonth) Ink else Muted.copy(alpha = 0.3f),
+                        )
+                    }
+                    Text(
+                        stringResource(R.string.month_year, monthName, month.year),
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    IconButton(
+                        onClick = { goTo(month.plusMonths(1)) },
+                        enabled = month < currentMonth,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            ImageVector.vectorResource(R.drawable.ic_arrow_forward),
+                            stringResource(R.string.next_month),
+                            tint = if (month < currentMonth) Ink else Muted.copy(alpha = 0.3f),
+                        )
+                    }
+                }
+                Row(Modifier.fillMaxWidth()) {
+                    weekdays.forEach { label ->
+                        Text(
+                            label, Modifier.weight(1f), color = Muted,
+                            style = MaterialTheme.typography.labelSmall,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                monthCells(month, firstDay).chunked(7).forEach { week ->
+                    Row(Modifier.fillMaxWidth()) {
+                        week.forEach { date ->
+                            CalendarDayCell(
+                                date,
+                                date?.let { days[it] }.orEmpty(),
+                                isToday = date == today,
+                                isSelected = date != null && date == selected,
+                                onSelect = { selectedText = it.toString() },
+                                modifier = Modifier.weight(1f).aspectRatio(1f),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    details,
+                    Modifier.fillMaxWidth().padding(top = 8.dp).height(48.dp),
+                    color = if (monthHasCompletions) Ink else Muted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        confirmButton = {
+            Button(onDismiss, shape = RoundedCornerShape(14.dp)) {
+                Text(stringResource(R.string.ok), fontWeight = FontWeight.SemiBold)
+            }
+        },
+    )
 }
 
 class MenuAction(val icon: ImageVector, val label: String, val destructive: Boolean = false, val onClick: () -> Unit)

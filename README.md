@@ -73,6 +73,14 @@ Click a screen to open it full size. Single screens are in
   `done / total`. A plan's ticks clear automatically once its last tick is older than the
   auto-clear window (6 h by default; 3/6/12/24 h in Settings), or tap *Clear* to reset them right
   away.
+- Every mark records the completion's date and time only, with no sets, reps or weights. The
+  exercise's Completion log card shows the last completion and total count, and opens a calendar
+  with completed days and their times; unmarking removes that completion, deleting the exercise or
+  plan removes its log, and clones start without one.
+- Marking shows a 3-second Undo toast with a countdown; undoing removes the completion. Marking
+  from the exercise screen goes straight back to the exercise list, where the toast shows.
+- Under the *Exercises* header the plan shows its last completion (more than half its exercises
+  completed in one session), or *Not completed yet*.
 - A strength exercise with no weight (0 kg) shows no weight on the training list or its screen.
 
 **Timer**
@@ -91,6 +99,9 @@ Click a screen to open it full size. Single screens are in
 
 - Dark theme with `#7BC4FF` accents, glass-style cards, the Oxanium typeface, and a floating
   bottom bar with the add button built in.
+- Opens on the first plan unless it was completed within the auto-clear window; after 1 hour or
+  more away it returns to that opening plan, unless an exercise countdown or the manual timer is
+  running or paused. The selected plan card scrolls into view.
 - Settings: choose the app language — system default, English, Español, Français, Português
   (Portugal) or Português BR (Brazil) — without changing the phone's language. Numbers and dates
   follow the chosen language.

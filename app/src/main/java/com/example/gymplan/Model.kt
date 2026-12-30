@@ -8,6 +8,11 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
 import java.util.Locale
 
 data class Exercise(
@@ -94,6 +99,7 @@ data class Data(
     val defaults: ExerciseDefaults = ExerciseDefaults(),
     val tickHours: Int = DEFAULT_TICK_HOURS,
     val manualSeconds: Int = DEFAULT_TIMER_SECONDS, // manual timer's last started duration
+    val completions: Map<Long, List<Long>> = emptyMap(), // exercise id -> completion times, oldest first
 )
 
 fun newId() = System.nanoTime()
@@ -119,9 +125,75 @@ fun Data.expireDone(now: Long = System.currentTimeMillis()): Data {
     return if (stale.isEmpty()) this else copy(done = done - stale.toSet())
 }
 
+private fun Data.removeCompletion(exId: Long, at: Long): Data {
+    val log = completions[exId] ?: return this
+    val i = log.indexOf(at)
+    if (i < 0) return this
+    val left = log.toMutableList().apply { removeAt(i) }
+    return copy(completions = if (left.isEmpty()) completions - exId else completions + (exId to left))
+}
+
 /** Expires first, so ticking a stale plan never revives its old ticks. */
 fun Data.toggleDone(exId: Long, now: Long = System.currentTimeMillis()) = expireDone(now).run {
-    copy(done = if (exId in done) done - exId else done + (exId to now))
+    if (exId in done) {
+        removeCompletion(exId, done.getValue(exId)).copy(done = done - exId)
+    } else {
+        val known = plans.any { p -> p.exercises.any { it.id == exId } }
+        copy(
+            done = done + (exId to now),
+            completions = if (known) completions + (exId to completions[exId].orEmpty() + now) else completions,
+        )
+    }
+}
+
+/** Undoes the tick at [at], removing its completion too; a mismatched tick is a no-op. */
+fun Data.undoDone(exId: Long, at: Long): Data {
+    if (done[exId] != at) return this
+    return removeCompletion(exId, at).copy(done = done - exId)
+}
+
+/** Last date of the newest session where more than half the plan's exercises were completed. */
+fun Data.lastCompleted(plan: Plan): Long? {
+    val entries = plan.exercises.flatMap { e ->
+        completions[e.id].orEmpty().map { e.id to it }
+    }.sortedBy { it.second }
+    if (entries.isEmpty()) return null
+    val gap = tickHours * 3_600_000L
+    val sessions = mutableListOf<MutableList<Pair<Long, Long>>>()
+    var session = mutableListOf<Pair<Long, Long>>()
+    entries.forEach { entry ->
+        if (session.isNotEmpty() && entry.second - session.last().second >= gap) {
+            sessions.add(session)
+            session = mutableListOf()
+        }
+        session.add(entry)
+    }
+    sessions.add(session)
+    return sessions.asReversed().firstOrNull { s ->
+        s.map { it.first }.distinct().size * 2 > plan.exercises.size
+    }?.last()?.second
+}
+
+/** Completion times grouped by local day in [zone], ascending inside each day. */
+fun completionDays(log: List<Long>, zone: ZoneId): Map<LocalDate, List<Long>> =
+    log.sorted().groupBy { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+
+/** Six calendar weeks for [month], with blanks before the 1st and after the last day. */
+fun monthCells(month: YearMonth, firstDay: DayOfWeek): List<LocalDate?> {
+    val blanks = (month.atDay(1).dayOfWeek.value - firstDay.value + 7) % 7
+    val length = month.lengthOfMonth()
+    return List(42) { i ->
+        val day = i - blanks + 1
+        if (day in 1..length) month.atDay(day) else null
+    }
+}
+
+/** First plan with exercises not completed recently, else the first plan; null with no plans. */
+fun Data.openingPlanId(now: Long): Long? {
+    val window = tickHours * 3_600_000L
+    return plans.firstOrNull { p ->
+        p.exercises.isNotEmpty() && lastCompleted(p)?.let { now - it < window } != true
+    }?.id ?: plans.firstOrNull()?.id
 }
 
 /** Puts the plan's exercises in the order of [ids]; ids not listed keep their place at the end. */
@@ -182,7 +254,12 @@ fun Data.upsertPlan(p: Plan) = copy(
 
 fun Data.deletePlan(id: Long): Data {
     val exIds = plans.find { it.id == id }?.exercises?.map { it.id }.orEmpty().toSet()
-    return copy(plans = plans.filter { it.id != id }, history = history - exIds, done = done - exIds)
+    return copy(
+        plans = plans.filter { it.id != id },
+        history = history - exIds,
+        done = done - exIds,
+        completions = completions - exIds,
+    )
 }
 
 /** Saves the exercise and logs a history point whenever its weight is new or changed. */
@@ -198,7 +275,8 @@ fun Data.upsertExercise(planId: Long, e: Exercise, now: Long = System.currentTim
 
 fun Data.deleteExercise(planId: Long, exId: Long): Data {
     val plan = plans.first { it.id == planId }
-    return upsertPlan(plan.copy(exercises = plan.exercises.filter { it.id != exId })).copy(history = history - exId, done = done - exId)
+    return upsertPlan(plan.copy(exercises = plan.exercises.filter { it.id != exId }))
+        .copy(history = history - exId, done = done - exId, completions = completions - exId)
 }
 
 // --- Countdown timers ---
@@ -255,10 +333,20 @@ fun fmtClock(ms: Long): String {
 private fun entriesJson(l: List<WeightEntry>) =
     JSONArray(l.map { JSONObject().put("date", it.date).put("weight", it.weight) })
 
+private fun completionsJson(l: List<Long>) = JSONArray(l)
+
 private fun JSONArray.objs() = (0 until length()).map { getJSONObject(it) }
 
 private fun entries(a: JSONArray?) =
     a?.objs()?.map { WeightEntry(it.getLong("date"), it.getDouble("weight")) }.orEmpty()
+
+private fun completions(a: JSONArray?): List<Long> = buildList {
+    if (a == null) return@buildList
+    for (i in 0 until a.length()) when (val v = a.opt(i)) {
+        is Number -> add(v.toLong())
+        is JSONObject -> if (v.has("date")) add(v.optLong("date"))
+    }
+}
 
 fun Data.toJson(): String = JSONObject()
     .put("plans", JSONArray(plans.map { p ->
@@ -274,6 +362,7 @@ fun Data.toJson(): String = JSONObject()
     .put("body", entriesJson(body))
     .put("history", JSONObject().apply { history.forEach { (k, v) -> put(k.toString(), entriesJson(v)) } })
     .put("done", JSONObject().apply { done.forEach { (k, v) -> put(k.toString(), v) } })
+    .put("completions", JSONObject().apply { completions.forEach { (k, v) -> put(k.toString(), completionsJson(v)) } })
     .put("defaults", JSONObject().put("sets", defaults.sets).put("reps", defaults.reps)
         .apply { defaults.weight?.let { put("weight", it) } })
     .put("tickHours", tickHours)
@@ -291,6 +380,7 @@ fun parseData(s: String): Data {
     val o = JSONObject(s)
     val h = o.optJSONObject("history")
     val dn = o.optJSONObject("done")
+    val cp = o.optJSONObject("completions")
     val df = o.optJSONObject("defaults")
     return Data(
         plans = o.optJSONArray("plans")?.objs()?.map { p ->
@@ -310,6 +400,9 @@ fun parseData(s: String): Data {
         // Before ticks expired after 24 h, "done" held epoch days; read those as that day's start.
         done = dn?.keys()?.asSequence()?.associate { k ->
             k.toLong() to dn.getLong(k).let { if (it < 100_000_000L) it * DAY_MS else it }
+        }.orEmpty(),
+        completions = cp?.keys()?.asSequence()?.associate { k ->
+            k.toLong() to completions(cp.optJSONArray(k))
         }.orEmpty(),
         defaults = df?.let {
             ExerciseDefaults(it.optInt("sets", 3), it.optString("reps", "10"),
