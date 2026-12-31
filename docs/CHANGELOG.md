@@ -3,7 +3,7 @@
 All notable changes to Treineco. Newest first; versions match the git tags and the root `VERSION`
 file.
 
-## [Unreleased]
+## [0.10.0] - 2026-12-31
 
 ### Added
 
