@@ -104,10 +104,17 @@
     <string name="timer_pause">Pause</string>
     <string name="timer_resume">Resume</string>
     <string name="timer_reset">Reset</string>
-    <string name="timer_new">New countdown</string>
     <string name="timer_minutes">Min</string>
     <string name="timer_seconds">Sec</string>
     <string name="timer_done">Time\'s up</string>
+    <string name="empty_no_timers">Add your first timer</string>
+    <string name="timer_limit">You can add up to 10 timers.</string>
+    <string name="new_timer">New timer</string>
+    <string name="edit_timer">Edit timer</string>
+    <string name="timer_name">Name (optional)</string>
+    <string name="delete_timer">Delete timer</string>
+    <string name="confirm_delete_timer">This timer will be deleted.</string>
+    <string name="open_timers">Open timers</string>
 
     <!-- Dialogs -->
     <string name="save">Save</string>

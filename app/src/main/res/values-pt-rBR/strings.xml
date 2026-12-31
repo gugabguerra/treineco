@@ -105,10 +105,17 @@
     <string name="timer_pause">Pausar</string>
     <string name="timer_resume">Retomar</string>
     <string name="timer_reset">Reiniciar</string>
-    <string name="timer_new">Nova contagem</string>
     <string name="timer_minutes">Min</string>
     <string name="timer_seconds">Seg</string>
     <string name="timer_done">Tempo esgotado</string>
+    <string name="empty_no_timers">Adicione seu primeiro temporizador</string>
+    <string name="timer_limit">Você pode adicionar até 10 temporizadores.</string>
+    <string name="new_timer">Novo temporizador</string>
+    <string name="edit_timer">Editar temporizador</string>
+    <string name="timer_name">Nome (opcional)</string>
+    <string name="delete_timer">Excluir temporizador</string>
+    <string name="confirm_delete_timer">Este temporizador será excluído.</string>
+    <string name="open_timers">Abrir temporizadores</string>
 
     <!-- Dialogs -->
     <string name="save">Salvar</string>

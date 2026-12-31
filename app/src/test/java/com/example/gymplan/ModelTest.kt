@@ -301,19 +301,80 @@ class ModelTest {
     }
 
     @Test
-    fun timerDurationsRoundTripAndClamp() {
-        val d = Data(manualSeconds = 45)
-        assertEquals(45, parseData(d.toJson()).manualSeconds)
-        // Files from before the timer field keep the default.
-        val old = parseData("""{"plans":[]}""")
-        assertEquals(DEFAULT_TIMER_SECONDS, old.manualSeconds)
-        // Out-of-range values clamp instead of breaking a run.
-        assertEquals(MAX_TIMER_SECONDS, parseData("""{"plans":[],"manualSeconds":99999}""").manualSeconds)
-        assertEquals(MIN_TIMER_SECONDS, parseData("""{"plans":[],"manualSeconds":-5}""").manualSeconds)
-        // Files from 0.7.0 carry the removed rest-timer key; it is ignored and not written back.
-        val v070 = parseData("""{"plans":[],"restSeconds":120,"manualSeconds":60}""")
-        assertEquals(60, v070.manualSeconds)
-        assertFalse(v070.toJson().contains("restSeconds"))
+    fun timersRoundTripClampAndIgnoreLegacyManualSeconds() {
+        val d = Data(timers = listOf(CountdownTimer(7, "Tea", 120, ManualTimer(TimerPhase.PAUSED, 0, 45_000, 120_000))))
+        assertEquals(d, parseData(d.toJson()))
+        assertTrue(d.toJson().contains("\"timers\""))
+        assertFalse(d.toJson().contains("manualSeconds"))
+        // Old files' manualSeconds is ignored: no timer is created and it is not written back.
+        val old = parseData("""{"plans":[],"restSeconds":120,"manualSeconds":60}""")
+        assertTrue(old.timers.isEmpty())
+        assertFalse(old.toJson().contains("manualSeconds"))
+        assertFalse(old.toJson().contains("restSeconds"))
+        // More than ten timers are clamped to ten.
+        val many = (1..12).joinToString(",", prefix="[", postfix="]") { """{"id":$it,"name":"T$it","seconds":10}""" }
+        assertEquals(MAX_TIMERS, parseData("""{"timers":$many}""").timers.size)
+        // Out-of-range durations clamp; missing fields use defaults.
+        val parsed = parseData("""{"timers":[
+            {"id":1,"name":"big","seconds":99999},
+            {"id":2,"name":"small","seconds":-5},
+            {"id":3}
+        ]}""").timers
+        assertEquals(MAX_TIMER_SECONDS, parsed[0].seconds)
+        assertEquals(MIN_TIMER_SECONDS, parsed[1].seconds)
+        assertEquals(DEFAULT_TIMER_SECONDS, parsed[2].seconds)
+        assertEquals("", parsed[2].name)
+        assertEquals(ManualTimer(), parsed[2].timer)
+    }
+
+    @Test
+    fun timerCrudTransitionsAndLimit() {
+        var d = Data()
+        for (i in 1..MAX_TIMERS) d = d.addTimer("T$i", 60, id = i.toLong())
+        assertEquals(MAX_TIMERS, d.timers.size)
+        val full = d
+        assertSame(full, full.addTimer("extra", 30, id = 99))
+        // Editing trims the name, clamps seconds and resets the countdown.
+        d = d.startTimer(1, 0)
+        d = d.updateTimer(1, "  Tea  ", 99999)
+        val t1 = d.timers.first { it.id == 1L }
+        assertEquals("Tea", t1.name)
+        assertEquals(MAX_TIMER_SECONDS, t1.seconds)
+        assertEquals(ManualTimer(), t1.timer)
+        // Start, pause, resume, tick and reset follow the ManualTimer core.
+        d = d.startTimer(2, 1000)
+        assertEquals(ManualTimer().start(1000, 60), d.timers.first { it.id == 2L }.timer)
+        d = d.pauseTimer(2, 10_000)
+        assertEquals(TimerPhase.PAUSED, d.timers.first { it.id == 2L }.timer.phase)
+        assertEquals(51_000L, d.timers.first { it.id == 2L }.timer.remainingMs)
+        d = d.resumeTimer(2, 20_000)
+        assertEquals(71_000L, d.timers.first { it.id == 2L }.timer.endAt)
+        assertSame(d, d.tickTimers(70_999))
+        val done = d.tickTimers(71_000)
+        assertEquals(TimerPhase.DONE, done.timers.first { it.id == 2L }.timer.phase)
+        // Several timers run at once; paused ones still count as active.
+        val both = done.startTimer(3, 50_000)
+        assertTrue(both.hasActiveTimer())
+        val paused = both.pauseTimer(3, 55_000)
+        assertTrue(paused.hasActiveTimer())
+        val reset = paused.resetTimer(3)
+        assertFalse(reset.hasActiveTimer())
+        assertSame(reset, reset.deleteTimer(404))
+        assertEquals(MAX_TIMERS - 1, reset.deleteTimer(1).timers.size)
+        assertFalse(Data().hasActiveTimer())
+    }
+
+    @Test
+    fun reorderTimersKeepsUnlistedAtEndAndLeavesStateAlone() {
+        val d = Data(timers = listOf(CountdownTimer(1, "A", 60), CountdownTimer(2, "B", 90), CountdownTimer(3, "C", 120)))
+            .startTimer(2, 1000)
+            .pauseTimer(2, 5000)
+        var out = d.reorderTimers(listOf(3, 2))
+        assertEquals(listOf(3L, 2L, 1L), out.timers.map { it.id })
+        assertEquals(d.timers.first { it.id == 2L }, out.timers.first { it.id == 2L })
+        out = out.reorderTimers(listOf(1))                         // unlisted ids keep relative order after
+        assertEquals(listOf(1L, 3L, 2L), out.timers.map { it.id })
+        assertEquals(d.timers.first { it.id == 2L }, out.timers.first { it.id == 2L })
     }
 
     @Test

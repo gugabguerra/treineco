@@ -3,6 +3,24 @@
 All notable changes to Treineco. Newest first; versions match the git tags and the root `VERSION`
 file.
 
+## [Unreleased]
+
+### Added
+
+- Timer tab now holds up to 10 named countdown timers: add them with the bottom-bar add button,
+  run several at once, edit or delete each from its card, and hold its left handle then drag to
+  reorder the list. Timer names, order and countdown state are saved in `gym.json`; files from
+  older versions load without creating a timer from `manualSeconds`, and that field is no longer
+  written.
+- Floating timer button on the Plans tab opens the Timer tab; the list and undo toast keep clear
+  of it.
+
+### Fixed
+
+- Countdown and hold timers now buzz even when the app is not in focus: alarms use
+  `AlarmManager.setAlarmClock` with a non-exported receiver that vibrates with alarm usage. The
+  app adds exact-alarm permissions but no notification or runtime prompt.
+
 ## [0.9.0] - 2026-12-30
 
 ### Added

@@ -104,10 +104,17 @@
     <string name="timer_pause">Pause</string>
     <string name="timer_resume">Reprendre</string>
     <string name="timer_reset">Réinitialiser</string>
-    <string name="timer_new">Nouveau minuteur</string>
     <string name="timer_minutes">Min</string>
     <string name="timer_seconds">Sec</string>
     <string name="timer_done">Temps écoulé</string>
+    <string name="empty_no_timers">Ajoutez votre premier minuteur</string>
+    <string name="timer_limit">Vous pouvez ajouter jusqu\'à 10 minuteurs.</string>
+    <string name="new_timer">Nouveau minuteur</string>
+    <string name="edit_timer">Modifier le minuteur</string>
+    <string name="timer_name">Nom (facultatif)</string>
+    <string name="delete_timer">Supprimer le minuteur</string>
+    <string name="confirm_delete_timer">Ce minuteur sera supprimé.</string>
+    <string name="open_timers">Ouvrir les minuteurs</string>
 
     <!-- Dialogs -->
     <string name="save">Enregistrer</string>

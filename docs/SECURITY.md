@@ -1,10 +1,12 @@
 # Security
 
-Treineco is a single-user, offline Android app. It has no account, no server and no network code;
-its only Android permission is `VIBRATE`, a normal permission that lets countdown timers buzz when
-they end (granted at install, no prompt). The only data it handles is what you type in — plans,
-exercise settings, body weight, and the exercise completion log with dates and times only (no
-loads) — stored on the phone.
+Treineco is a single-user, offline Android app. It has no account, no server and no network code.
+It declares `VIBRATE` (a normal permission granted at install) and exact-alarm permissions
+(`USE_EXACT_ALARM`, plus `SCHEDULE_EXACT_ALARM` up to Android 12) so countdown timers can buzz
+through Android's alarm clock even in the background. No notification is posted and no runtime
+permission is requested. The only data it handles is what you type in — plans, exercise settings,
+body weight, timer names and countdown state, and the exercise completion log with dates and
+times only (no loads) — stored on the phone.
 
 ## How access works
 
@@ -13,15 +15,19 @@ loads) — stored on the phone.
 - There is no in-app lock, login or network endpoint. Export and import use Android's Storage
   Access Framework: the app can write only the file you pick for export and read only the file you
   pick for import. No storage permission is requested.
+- Countdowns schedule `AlarmManager.setAlarmClock` broadcasts to a non-exported `TimerReceiver`.
+  The receiver only vibrates with alarm usage; it never reads or writes `files/gym.json`. Timer
+  names and countdown state (phase, end time, remaining and total duration) live in `gym.json`
+  and are included in exported backups.
 
 ## What is *not* protected
 
 - **Data at rest** is not encrypted by the app — it relies on Android's device encryption
   (on by default since Android 10). Mitigation: keep a screen lock on the phone.
 - **Exported files** are plain JSON with your plans, exercise history, completion log (dates and
-  times only) and body weight, without encryption. Protection depends on where you save the file
-  (local folder, cloud drive, chat app). Mitigation: export to a trusted location and delete copies
-  you no longer need.
+  times only), body weight, and timer names and countdown state, without encryption. Protection
+  depends on where you save the file (local folder, cloud drive, chat app). Mitigation: export to
+  a trusted location and delete copies you no longer need.
 - **Debug builds** allow `adb shell run-as gugabguerra.treineco` to read the file from a connected
   computer with USB debugging authorized. Mitigation: install a release build, or turn USB
   debugging off when not developing.

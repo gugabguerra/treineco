@@ -4,11 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
 import android.content.res.Resources
-import android.os.Build
 import android.os.Bundle
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -43,6 +39,7 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -73,6 +70,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -232,16 +230,6 @@ private val UndoMarkSaver = listSaver<UndoMark?, Long>(
     restore = { l -> if (l.isEmpty()) null else UndoMark(l[0], l[1]) },
 )
 
-/** Two short pulses when a countdown ends; VIBRATE is the app's only permission. */
-@Suppress("DEPRECATION") // Vibrator is the pre-Android 12 path; minSdk is 26
-fun vibrateDone(c: Context) {
-    val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-        (c.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-    else c.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-    if (v.hasVibrator()) v.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 180, 120, 180), -1))
-}
-
-
 // ---------- Navigation ----------
 
 @Composable
@@ -257,13 +245,16 @@ fun App(store: Store) {
     val plan = plans.find { it.id == planId } ?: plans.firstOrNull()
     val ex = plan?.exercises?.find { it.id == exId }
     val now = rememberNow()
+    val ctx = LocalContext.current
     // Persist the tick expiry (window in Settings); writes only when some plan's ticks expired.
     LaunchedEffect(now) { if (store.data.expireDone(now) !== store.data) store.update { it.expireDone(now) } }
-    BackHandler(enabled = ex != null) { exId = null }
-
-    // The Timer tab's countdown, hoisted here so it outlives tab switches and rotations.
-    var manualTimer by rememberSaveable(stateSaver = ManualTimerSaver) { mutableStateOf(ManualTimer()) }
-    var selSeconds by rememberSaveable { mutableIntStateOf(store.data.manualSeconds) }
+    // Re-sync pending timer alarms with saved state whenever the app starts.
+    LaunchedEffect(Unit) { syncTimerAlarms(ctx, store.data.timers) }
+    val closeExercise = {
+        cancelTimerAlarm(ctx, HOLD_ALARM_KEY)
+        exId = null
+    }
+    BackHandler(enabled = ex != null) { closeExercise() }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -274,8 +265,7 @@ fun App(store: Store) {
                     val away = pausedAt
                     pausedAt = 0L
                     val t = System.currentTimeMillis()
-                    val timerActive = manualTimer.phase == TimerPhase.RUNNING ||
-                        manualTimer.phase == TimerPhase.PAUSED
+                    val timerActive = store.data.hasActiveTimer()
                     if (away > 0 && t - away >= 3_600_000L && !timerActive && !holdActive) {
                         planId = store.data.openingPlanId(t)
                         tab = 0
@@ -323,29 +313,27 @@ fun App(store: Store) {
         }
     }
 
-    // Tick every 200 ms only while the countdown runs, so idle screens don't burn battery. The
-    // effect restarts whenever the running state flips, so it never acts on a stale timer.
-    val ctx = LocalContext.current
+    // Tick every 200 ms only while a timer runs, so idle screens don't burn battery. The effect
+    // restarts whenever the running state flips, so it never acts on a stale timer list.
     var tickNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val manualRunning = manualTimer.phase == TimerPhase.RUNNING
-    LaunchedEffect(manualRunning) {
-        if (manualRunning) {
+    val anyTimerRunning = store.data.timers.any { it.timer.phase == TimerPhase.RUNNING }
+    LaunchedEffect(anyTimerRunning) {
+        if (anyTimerRunning) {
             while (true) {
                 val t = System.currentTimeMillis()
                 tickNow = t
-                manualTimer = manualTimer.tick(t)
+                val next = store.data.tickTimers(t)
+                if (next !== store.data) store.update { next }
                 delay(200)
             }
         }
     }
-    // Buzz exactly once per manual run: the effect keys on the phase, DONE fires it a single time.
-    LaunchedEffect(manualTimer.phase) { if (manualTimer.phase == TimerPhase.DONE) vibrateDone(ctx) }
 
     Box(Modifier.fillMaxSize()) {
         if (plan != null && ex != null) ExerciseScreen(
-            store, plan, ex, now, onBack = { exId = null },
+            store, plan, ex, now, onBack = closeExercise,
             // Marking goes straight back to the list, where the undo toast shows; unmarking stays.
-            onToggleDone = { if (toggleDone(ex.id)) exId = null },
+            onToggleDone = { if (toggleDone(ex.id)) closeExercise() },
             onHoldActive = { holdActive = it },
         ) else HomeScreen(
             store, tab, plan, now,
@@ -353,8 +341,6 @@ fun App(store: Store) {
             onToggleDone = { toggleDone(it) },
             onImport = clearUndo,
             tickNow = tickNow,
-            timer = manualTimer, onTimer = { manualTimer = it },
-            selSeconds = selSeconds, onSelSeconds = { selSeconds = it },
         )
         // Rises and fades in, drops away on timeout or undo; a new mark replaces the old one. The travel
         // is short so the toast never crosses the bottom bar.
@@ -363,7 +349,7 @@ fun App(store: Store) {
             Modifier.align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = if (ex != null) 16.dp else 88.dp)
+                .padding(bottom = when { ex != null -> 16.dp; tab == 0 -> 160.dp; else -> 88.dp })
                 .fillMaxWidth(),
             transitionSpec = {
                 (slideInVertically(tween(280, easing = FastOutSlowInEasing)) { it / 4 } + fadeIn(tween(200)))
@@ -413,27 +399,50 @@ fun HomeScreen(
     onTab: (Int) -> Unit, onSelectPlan: (Long) -> Unit, onOpen: (Long) -> Unit,
     onToggleDone: (Long) -> Unit, onImport: () -> Unit,
     tickNow: Long,
-    timer: ManualTimer, onTimer: (ManualTimer) -> Unit,
-    selSeconds: Int, onSelSeconds: (Int) -> Unit,
 ) {
     var dialog by remember { mutableStateOf<String?>(null) }
+    var pendingTimer by remember { mutableStateOf<CountdownTimer?>(null) }
+    val ctx = LocalContext.current
+    val close = { dialog = null }
     Box(Modifier.fillMaxSize()) {
         // Material fade-through between top-level destinations.
         Crossfade(tab, animationSpec = tween(180), label = "tab") { t ->
             when (t) {
                 0 -> PlansTab(store, plan, now, onSelectPlan, onOpen, onToggleDone, onDialog = { dialog = it })
                 1 -> BodyTab(store)
-                2 -> TimerTab(store, timer, tickNow, selSeconds, onSelSeconds, onTimer)
+                2 -> TimerTab(store, tickNow, onEdit = { pendingTimer = it; dialog = "timer" })
                 else -> SettingsTab(store, onImport)
             }
         }
-        // The add button belongs to the two data tabs; Timer and Settings hide it.
-        BottomBar(tab, onTab, Modifier.align(Alignment.BottomCenter), onAdd = if (tab < 2) {
-            { dialog = when { tab == 1 -> "body"; plan == null -> "plan"; else -> "exercise" } }
-        } else null)
+        // The add button is on Plans, Body and (under the limit) Timer; Settings hides it.
+        BottomBar(tab, onTab, Modifier.align(Alignment.BottomCenter), onAdd = when {
+            tab == 0 -> { { dialog = if (plan == null) "plan" else "exercise" } }
+            tab == 1 -> { { dialog = "body" } }
+            tab == 2 && store.data.timers.size < MAX_TIMERS -> { { pendingTimer = null; dialog = "timer" } }
+            else -> null
+        })
+        if (tab == 0) FloatingActionButton(
+            onClick = { onTab(2) },
+            modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
+                .padding(end = 20.dp, bottom = 96.dp),
+            containerColor = Accent,
+            contentColor = OnAccent,
+        ) {
+            Icon(ImageVector.vectorResource(R.drawable.ic_timer), stringResource(R.string.open_timers))
+        }
     }
-    val close = { dialog = null }
     when (dialog) {
+        "timer" -> TimerDialog(pendingTimer, onDismiss = { close(); pendingTimer = null }) { name, seconds ->
+            val editing = pendingTimer
+            if (editing == null) {
+                store.update { it.addTimer(name, seconds) }
+            } else {
+                cancelTimerAlarm(ctx, timerAlarmKey(editing.id))
+                store.update { it.updateTimer(editing.id, name, seconds) }
+            }
+            close()
+            pendingTimer = null
+        }
         "plan" -> TextDialog(stringResource(R.string.new_plan), stringResource(R.string.plan_name_hint), "", close) { name ->
             val id = newId()
             store.update { it.upsertPlan(Plan(id, name)) }
@@ -470,6 +479,76 @@ fun HomeScreen(
     }
 }
 
+/** Local drag-to-reorder state: order of [initial] ids follows the finger; release calls [onDrop]. */
+@Stable
+private class DragReorder(
+    initial: List<Long>,
+    private val listState: LazyListState,
+    private val gap: Float,
+) {
+    var order by mutableStateOf(initial)
+    var dragId by mutableStateOf<Long?>(null)
+    var dragY by mutableFloatStateOf(0f)
+    private var start = initial
+    var onDrop: (List<Long>) -> Unit = {}
+
+    private fun heightOf(id: Long) = listState.layoutInfo.visibleItemsInfo.find { it.key == id }?.size?.toFloat()
+
+    private fun dragBy(dy: Float) {
+        val id = dragId ?: return
+        dragY += dy
+        val i = order.indexOf(id)
+        if (i < 0) return
+        val j = if (dragY > 0) i + 1 else i - 1
+        if (j !in order.indices) return
+        val h = (heightOf(order[j]) ?: return) + gap
+        if (kotlin.math.abs(dragY) > h / 2) {
+            order = order.toMutableList().apply { add(j, removeAt(i)) }
+            dragY -= if (j > i) h else -h
+        }
+    }
+
+    // Keyed on this instance too, so a gesture never acts on the state of a replaced one.
+    fun handle(id: Long, haptic: HapticFeedback): Modifier = Modifier.pointerInput(this, id) {
+        // Drag only after holding the handle: a swipe over it scrolls the list instead
+        // of reordering by accident.
+        detectDragGesturesAfterLongPress(
+            onDragStart = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                dragId = id
+                dragY = 0f
+            },
+            onDragEnd = {
+                onDrop(order)
+                dragId = null
+                dragY = 0f
+            },
+            onDragCancel = {
+                order = start
+                dragId = null
+                dragY = 0f
+            },
+            onDrag = { change, amount ->
+                change.consume()
+                dragBy(amount.y)
+            },
+        )
+    }
+}
+
+@Composable
+private fun rememberDragReorder(
+    key: Any?,
+    ids: List<Long>,
+    listState: LazyListState,
+    gap: Float,
+    onDrop: (List<Long>) -> Unit,
+): DragReorder {
+    val drag = remember(key) { DragReorder(ids, listState, gap) }
+    drag.onDrop = onDrop
+    return drag
+}
+
 @Composable
 fun PlansTab(
     store: Store, plan: Plan?, now: Long,
@@ -487,24 +566,14 @@ fun PlansTab(
     var toMove by remember { mutableStateOf<Exercise?>(null) }
 
     // Drag-to-reorder: a local copy of the order follows the finger; it is saved once on release.
-    var order by remember(plan?.id, plan?.exercises) { mutableStateOf(plan?.exercises.orEmpty()) }
-    var dragId by remember { mutableStateOf<Long?>(null) }
-    var dragY by remember { mutableFloatStateOf(0f) }
-    fun heightOf(id: Long) = listState.layoutInfo.visibleItemsInfo.find { it.key == id }?.size?.toFloat()
-    fun drag(dy: Float) {
-        val id = dragId ?: return
-        dragY += dy
-        val i = order.indexOfFirst { it.id == id }
-        val j = if (dragY > 0) i + 1 else i - 1
-        if (j !in order.indices) return
-        val h = (heightOf(order[j].id) ?: return) + gap
-        if (kotlin.math.abs(dragY) > h / 2) {
-            order = order.toMutableList().apply { add(j, removeAt(i)) }
-            dragY -= if (j > i) h else -h
-        }
-    }
+    val drag = rememberDragReorder(
+        plan?.id to plan?.exercises,
+        plan?.exercises.orEmpty().map { it.id },
+        listState, gap,
+    ) { ids -> if (plan != null) store.update { it.reorderExercises(plan.id, ids) } }
 
-    LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    // Extra bottom inset leaves the last exercise clear of the floating timer button.
+    LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 180.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Header(stringResource(R.string.title_training)) }
         item {
             PlanCards(plans, plan, { p -> p.exercises.count { store.data.isDone(it.id, now) } }, onSelectPlan, onDialog)
@@ -544,42 +613,18 @@ fun PlansTab(
             )
         }
         if (plan.exercises.isEmpty()) item { Empty(stringResource(R.string.empty_no_exercises)) }
-        items(order, key = { it.id }) { e ->
-            val dragging = e.id == dragId
+        items(drag.order, key = { it }) { id ->
+            val e = plan.exercises.firstOrNull { it.id == id } ?: return@items
+            val dragging = id == drag.dragId
             ExerciseCard(
                 e,
                 done = store.data.isDone(e.id, now),
                 modifier = if (dragging) Modifier.zIndex(1f).graphicsLayer {
-                    translationY = dragY
+                    translationY = drag.dragY
                     scaleX = 1.03f
                     scaleY = 1.03f
                 } else Modifier.animateItem(),
-                handle = Modifier
-                    .pointerInput(e.id) {
-                        // Drag only after holding the handle: a swipe over it scrolls the list instead
-                        // of reordering by accident.
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                dragId = e.id
-                                dragY = 0f
-                            },
-                            onDragEnd = {
-                                store.update { it.reorderExercises(plan.id, order.map { x -> x.id }) }
-                                dragId = null
-                                dragY = 0f
-                            },
-                            onDragCancel = {
-                                order = plan.exercises
-                                dragId = null
-                                dragY = 0f
-                            },
-                            onDrag = { change, amount ->
-                                change.consume()
-                                drag(amount.y)
-                            },
-                        )
-                    },
+                handle = drag.handle(id, haptic),
                 onToggle = { onToggleDone(e.id) },
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -721,93 +766,199 @@ fun BodyTab(store: Store) {
 
 // ---------- Timer ----------
 
-/** Manual countdown tab: minute/second wheels when idle, a progress ring while it runs. */
+/** Timer tab: up to [MAX_TIMERS] countdowns, each with its own name, state and alarm. */
 @Composable
-fun TimerTab(
-    store: Store, timer: ManualTimer, now: Long,
-    selSeconds: Int, onSelSeconds: (Int) -> Unit, onTimer: (ManualTimer) -> Unit,
-) {
-    val idle = timer.phase == TimerPhase.IDLE
-    val shownMs = if (idle) selSeconds * 1000L else timer.remaining(now)
-    val frac = if (timer.totalMs > 0) shownMs.toFloat() / timer.totalMs else 0f
-    val shape = RoundedCornerShape(16.dp)
-    LazyColumn(contentPadding = PaddingValues(bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+fun TimerTab(store: Store, now: Long, onEdit: (CountdownTimer) -> Unit) {
+    val timers = store.data.timers
+    val timerIds = timers.map { it.id }
+    val ctx = LocalContext.current
+    val listState = rememberLazyListState()
+    val haptic = LocalHapticFeedback.current
+    val gap = with(LocalDensity.current) { 12.dp.toPx() }
+    var toDelete by remember { mutableStateOf<CountdownTimer?>(null) }
+    // Keyed by ids only, so running countdown ticks never reset a drag in progress.
+    val drag = rememberDragReorder(timerIds, timerIds, listState, gap) { ids ->
+        store.update { it.reorderTimers(ids) }
+    }
+    LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Header(stringResource(R.string.nav_timer)) }
-        item {
-            GlassCard(Modifier.padding(horizontal = 20.dp).fillMaxWidth()) {
-                Column(
-                    Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
-                ) {
-                    if (idle) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(stringResource(R.string.timer_minutes), color = Muted, style = MaterialTheme.typography.labelSmall)
-                                NumberWheel(
-                                    selSeconds / 60, 0..59, { onSelSeconds(it * 60 + selSeconds % 60) },
-                                    Modifier.width(72.dp), rows = 3, itemHeight = 40.dp,
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(stringResource(R.string.timer_seconds), color = Muted, style = MaterialTheme.typography.labelSmall)
-                                NumberWheel(
-                                    selSeconds % 60, 0..59, { onSelSeconds(selSeconds / 60 * 60 + it) },
-                                    Modifier.width(72.dp), rows = 3, itemHeight = 40.dp,
-                                )
-                            }
-                        }
-                        // A zero duration would end instantly; the button stays disabled until then.
-                        Button(
-                            {
-                                store.update { it.copy(manualSeconds = selSeconds) }
-                                onTimer(ManualTimer().start(System.currentTimeMillis(), selSeconds))
+        if (timers.isEmpty()) item { Empty(stringResource(R.string.empty_no_timers)) }
+        if (timers.size >= MAX_TIMERS) item {
+            Text(
+                stringResource(R.string.timer_limit), Modifier.padding(horizontal = 20.dp),
+                color = Muted, style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        items(drag.order, key = { it }) { id ->
+            val t = timers.firstOrNull { it.id == id } ?: return@items
+            val dragging = id == drag.dragId
+            TimerCard(
+                t, now, store, onEdit, onDelete = { toDelete = t },
+                modifier = if (dragging) Modifier.zIndex(1f).graphicsLayer {
+                    translationY = drag.dragY
+                    scaleX = 1.03f
+                    scaleY = 1.03f
+                } else Modifier.animateItem(),
+                handle = drag.handle(id, haptic),
+            )
+        }
+    }
+    toDelete?.let { t ->
+        ConfirmDialog(stringResource(R.string.confirm_delete_timer), onDismiss = { toDelete = null }) {
+            cancelTimerAlarm(ctx, timerAlarmKey(t.id))
+            store.update { it.deleteTimer(t.id) }
+            toDelete = null
+        }
+    }
+}
+
+@Composable
+private fun TimerCard(
+    t: CountdownTimer, now: Long, store: Store,
+    onEdit: (CountdownTimer) -> Unit, onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+    handle: Modifier = Modifier,
+) {
+    val ctx = LocalContext.current
+    val timer = t.timer
+    val key = timerAlarmKey(t.id)
+    val shownMs = when (timer.phase) {
+        TimerPhase.IDLE -> t.seconds * 1000L
+        TimerPhase.DONE -> 0L
+        else -> timer.remaining(now)
+    }
+    val frac = if (timer.totalMs > 0) (shownMs.toFloat() / timer.totalMs).coerceIn(0f, 1f) else 0f
+    val shape = RoundedCornerShape(16.dp)
+    GlassCard(
+        modifier.padding(horizontal = 20.dp).fillMaxWidth(),
+        padding = PaddingValues(start = 4.dp, top = 16.dp, end = 16.dp, bottom = 16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(handle.size(width = 36.dp, height = 48.dp), contentAlignment = Alignment.Center) {
+                Icon(ImageVector.vectorResource(R.drawable.ic_drag), stringResource(R.string.drag_to_reorder), tint = Muted)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        if (t.name.isNotBlank()) Text(
+                            t.name, style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            fmtClock(shownMs), style = MaterialTheme.typography.headlineMedium,
+                            color = when (timer.phase) {
+                                TimerPhase.RUNNING -> Accent
+                                TimerPhase.DONE -> Muted
+                                else -> Ink
                             },
-                            Modifier.fillMaxWidth().height(52.dp), shape = shape,
-                            enabled = selSeconds >= MIN_TIMER_SECONDS,
-                        ) { Text(stringResource(R.string.timer_start), fontWeight = FontWeight.SemiBold) }
-                    } else {
-                        Box(Modifier.size(240.dp), contentAlignment = Alignment.Center) {
-                            Canvas(Modifier.fillMaxSize()) {
-                                val stroke = 10.dp.toPx()
-                                val c = Offset(size.width / 2, size.height / 2)
-                                drawCircle(GlassBorder, (size.minDimension - stroke) / 2, c, style = Stroke(stroke))
-                                if (frac > 0) drawArc(
-                                    Accent, -90f, 360f * frac, false,
-                                    size = Size(size.minDimension - stroke, size.minDimension - stroke),
-                                    style = Stroke(stroke, cap = StrokeCap.Round),
-                                    topLeft = Offset(stroke / 2, stroke / 2),
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    fmtClock(shownMs), style = MaterialTheme.typography.displayMedium,
-                                    color = if (timer.phase == TimerPhase.DONE) Muted else Ink, fontWeight = FontWeight.SemiBold,
-                                )
-                                if (timer.phase == TimerPhase.DONE) Text(
-                                    stringResource(R.string.timer_done), color = Muted, style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val btn = Modifier.weight(1f).height(52.dp)
-                            when (timer.phase) {
-                                TimerPhase.RUNNING -> OutlinedButton({ onTimer(timer.pause(System.currentTimeMillis())) }, btn, shape = shape) {
-                                    Text(stringResource(R.string.timer_pause), fontWeight = FontWeight.SemiBold)
-                                }
-                                TimerPhase.PAUSED -> Button({ onTimer(timer.resume(System.currentTimeMillis())) }, btn, shape = shape) {
-                                    Text(stringResource(R.string.timer_resume), fontWeight = FontWeight.SemiBold)
-                                }
-                                TimerPhase.DONE -> Button({ onTimer(timer.reset()) }, btn, shape = shape) {
-                                    Text(stringResource(R.string.timer_new), fontWeight = FontWeight.SemiBold)
-                                }
-                                else -> {}
-                            }
-                            if (timer.phase != TimerPhase.DONE) OutlinedButton({ onTimer(timer.reset()) }, btn, shape = shape) {
-                                Text(stringResource(R.string.timer_reset), fontWeight = FontWeight.SemiBold)
-                            }
-                        }
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (timer.phase == TimerPhase.DONE) Text(
+                            stringResource(R.string.timer_done), color = Muted,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
+                    IconButton({ onEdit(t) }) {
+                        Icon(ImageVector.vectorResource(R.drawable.ic_edit), stringResource(R.string.edit_timer), tint = Muted)
+                    }
+                    IconButton(onDelete) {
+                        Icon(ImageVector.vectorResource(R.drawable.ic_delete), stringResource(R.string.delete_timer), tint = Muted)
+                    }
+                }
+                Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f))) {
+                    Box(Modifier.fillMaxWidth(frac).fillMaxHeight().clip(CircleShape).background(Accent))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val btn = Modifier.weight(1f).height(48.dp)
+                    when (timer.phase) {
+                        TimerPhase.IDLE -> Button(
+                            {
+                                val t0 = System.currentTimeMillis()
+                                val started = ManualTimer().start(t0, t.seconds)
+                                store.update { it.startTimer(t.id, t0) }
+                                scheduleTimerAlarm(ctx, key, started.endAt)
+                            },
+                            btn, shape = shape, enabled = t.seconds >= MIN_TIMER_SECONDS,
+                        ) { Text(stringResource(R.string.timer_start), fontWeight = FontWeight.SemiBold) }
+                        TimerPhase.RUNNING -> {
+                            OutlinedButton(
+                                {
+                                    val t0 = System.currentTimeMillis()
+                                    store.update { it.pauseTimer(t.id, t0) }
+                                    cancelTimerAlarm(ctx, key)
+                                },
+                                btn, shape = shape,
+                            ) { Text(stringResource(R.string.timer_pause), fontWeight = FontWeight.SemiBold) }
+                            OutlinedButton(
+                                {
+                                    store.update { it.resetTimer(t.id) }
+                                    cancelTimerAlarm(ctx, key)
+                                },
+                                btn, shape = shape,
+                            ) { Text(stringResource(R.string.timer_reset), fontWeight = FontWeight.SemiBold) }
+                        }
+                        TimerPhase.PAUSED -> {
+                            Button(
+                                {
+                                    val t0 = System.currentTimeMillis()
+                                    val resumed = timer.resume(t0)
+                                    store.update { it.resumeTimer(t.id, t0) }
+                                    scheduleTimerAlarm(ctx, key, resumed.endAt)
+                                },
+                                btn, shape = shape,
+                            ) { Text(stringResource(R.string.timer_resume), fontWeight = FontWeight.SemiBold) }
+                            OutlinedButton(
+                                {
+                                    store.update { it.resetTimer(t.id) }
+                                    cancelTimerAlarm(ctx, key)
+                                },
+                                btn, shape = shape,
+                            ) { Text(stringResource(R.string.timer_reset), fontWeight = FontWeight.SemiBold) }
+                        }
+                        else -> Button(
+                            {
+                                store.update { it.resetTimer(t.id) }
+                                cancelTimerAlarm(ctx, key)
+                            },
+                            btn, shape = shape,
+                        ) { Text(stringResource(R.string.timer_reset), fontWeight = FontWeight.SemiBold) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Name and minute/second wheels for creating or editing a timer. */
+@Composable
+fun TimerDialog(initial: CountdownTimer?, onDismiss: () -> Unit, onSave: (String, Int) -> Unit) {
+    var name by remember(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+    var seconds by remember(initial?.id) { mutableIntStateOf(initial?.seconds ?: DEFAULT_TIMER_SECONDS) }
+    AppDialog(
+        if (initial == null) stringResource(R.string.new_timer) else stringResource(R.string.edit_timer),
+        stringResource(R.string.save),
+        onDismiss,
+        { onSave(name, seconds) },
+        confirmEnabled = seconds >= MIN_TIMER_SECONDS,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Field(name, { name = it }, stringResource(R.string.timer_name))
+            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(stringResource(R.string.timer_minutes), color = Muted, style = MaterialTheme.typography.labelSmall)
+                    NumberWheel(
+                        seconds / 60, 0..60,
+                        { seconds = (it * 60 + seconds % 60).coerceAtMost(MAX_TIMER_SECONDS) },
+                        Modifier.width(72.dp), rows = 3, itemHeight = 40.dp,
+                    )
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(stringResource(R.string.timer_seconds), color = Muted, style = MaterialTheme.typography.labelSmall)
+                    NumberWheel(
+                        seconds % 60, 0..59,
+                        { seconds = (seconds / 60 * 60 + it).coerceAtMost(MAX_TIMER_SECONDS) },
+                        Modifier.width(72.dp), rows = 3, itemHeight = 40.dp,
+                    )
                 }
             }
         }
@@ -972,7 +1123,10 @@ fun SettingsTab(store: Store, onImport: () -> Unit) {
             stringResource(R.string.import_action),
             onDismiss = { importPreview = null },
             onConfirm = {
+                val oldTimers = store.data.timers
                 store.update { d }
+                cancelTimerAlarms(ctx, oldTimers)
+                syncTimerAlarms(ctx, d.timers)
                 onImport()
                 importPreview = null
                 notice = R.string.import_title to R.string.import_done
@@ -1011,9 +1165,19 @@ fun ExerciseScreen(
     var holdTimer by rememberSaveable(stateSaver = ManualTimerSaver) { mutableStateOf(ManualTimer()) }
     var holdNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val holdRunning = holdTimer.phase == TimerPhase.RUNNING
+    val holdCtx = LocalContext.current
     fun updateHoldTimer(timer: ManualTimer) {
+        val old = holdTimer
         holdTimer = timer
         onHoldActive(timer.phase == TimerPhase.RUNNING || timer.phase == TimerPhase.PAUSED)
+        when {
+            timer.phase == TimerPhase.RUNNING &&
+                (old.phase != TimerPhase.RUNNING || timer.endAt != old.endAt) ->
+                scheduleTimerAlarm(holdCtx, HOLD_ALARM_KEY, timer.endAt)
+            timer.phase == TimerPhase.IDLE || timer.phase == TimerPhase.PAUSED ->
+                cancelTimerAlarm(holdCtx, HOLD_ALARM_KEY)
+            // DONE leaves any pending alarm alone: it may fire slightly later and buzz.
+        }
     }
     SideEffect { onHoldActive(holdTimer.phase == TimerPhase.RUNNING || holdTimer.phase == TimerPhase.PAUSED) }
     DisposableEffect(Unit) { onDispose { onHoldActive(false) } }
@@ -1025,8 +1189,6 @@ fun ExerciseScreen(
             delay(200)
         }
     }
-    val holdCtx = LocalContext.current
-    LaunchedEffect(holdTimer.phase) { if (holdTimer.phase == TimerPhase.DONE) vibrateDone(holdCtx) }
     LazyColumn(
         Modifier.navigationBarsPadding(),
         contentPadding = PaddingValues(bottom = 32.dp),

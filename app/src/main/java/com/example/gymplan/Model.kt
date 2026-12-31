@@ -84,10 +84,11 @@ const val DEFAULT_TICK_HOURS = 6
 /** Windows the Settings picker offers, in hours. */
 val TICK_HOURS_OPTIONS = listOf(3, 6, 12, 24)
 
-/** Countdown durations in seconds: the manual timer's first start and its bounds. */
+/** Countdown durations in seconds, their bounds, and how many timers can exist at once. */
 const val DEFAULT_TIMER_SECONDS = 90
 const val MIN_TIMER_SECONDS = 1
 const val MAX_TIMER_SECONDS = 3600
+const val MAX_TIMERS = 10
 
 fun coerceTimerSeconds(seconds: Int) = seconds.coerceIn(MIN_TIMER_SECONDS, MAX_TIMER_SECONDS)
 
@@ -98,7 +99,7 @@ data class Data(
     val done: Map<Long, Long> = emptyMap(), // exercise id -> epoch ms it was marked complete
     val defaults: ExerciseDefaults = ExerciseDefaults(),
     val tickHours: Int = DEFAULT_TICK_HOURS,
-    val manualSeconds: Int = DEFAULT_TIMER_SECONDS, // manual timer's last started duration
+    val timers: List<CountdownTimer> = emptyList(),
     val completions: Map<Long, List<Long>> = emptyMap(), // exercise id -> completion times, oldest first
 )
 
@@ -300,6 +301,14 @@ data class ManualTimer(
     val totalMs: Long = 0,      // the duration this run started with, for the progress ring
 )
 
+/** One user-created timer on the Timer tab: its name, duration, and countdown state. */
+data class CountdownTimer(
+    val id: Long,
+    val name: String = "",
+    val seconds: Int = DEFAULT_TIMER_SECONDS,
+    val timer: ManualTimer = ManualTimer(),
+)
+
 fun ManualTimer.start(now: Long, seconds: Int) =
     ManualTimer(TimerPhase.RUNNING, now + seconds * 1000L, 0, seconds * 1000L)
 
@@ -311,7 +320,7 @@ fun ManualTimer.resume(now: Long) =
 
 fun ManualTimer.reset() = ManualTimer()
 
-/** Past the end this flips RUNNING to DONE and leaves everything else alone; the caller vibrates. */
+/** Past the end this flips RUNNING to DONE and leaves everything else alone. */
 fun ManualTimer.tick(now: Long) =
     if (phase == TimerPhase.RUNNING && now >= endAt) copy(phase = TimerPhase.DONE, remainingMs = 0) else this
 
@@ -321,6 +330,53 @@ fun ManualTimer.remaining(now: Long) = when (phase) {
     TimerPhase.PAUSED -> remainingMs
     else -> 0
 }
+
+private fun Data.mapTimer(id: Long, f: (CountdownTimer) -> CountdownTimer): Data {
+    val i = timers.indexOfFirst { it.id == id }
+    if (i < 0) return this
+    return copy(timers = timers.toMutableList().apply { set(i, f(get(i))) })
+}
+
+/** Adds a timer, trimmed and clamped; a full list of [MAX_TIMERS] is unchanged. */
+fun Data.addTimer(name: String, seconds: Int, id: Long = newId()): Data =
+    if (timers.size >= MAX_TIMERS) this
+    else copy(timers = timers + CountdownTimer(id, name.trim(), coerceTimerSeconds(seconds)))
+
+/** Renames or re-times a timer; the change resets its countdown to idle. */
+fun Data.updateTimer(id: Long, name: String, seconds: Int): Data = mapTimer(id) {
+    it.copy(name = name.trim(), seconds = coerceTimerSeconds(seconds), timer = ManualTimer())
+}
+
+fun Data.deleteTimer(id: Long): Data =
+    if (timers.none { it.id == id }) this else copy(timers = timers.filter { it.id != id })
+
+fun Data.startTimer(id: Long, now: Long): Data = mapTimer(id) { it.copy(timer = ManualTimer().start(now, it.seconds)) }
+
+fun Data.pauseTimer(id: Long, now: Long): Data = mapTimer(id) { it.copy(timer = it.timer.pause(now)) }
+
+fun Data.resumeTimer(id: Long, now: Long): Data = mapTimer(id) { it.copy(timer = it.timer.resume(now)) }
+
+fun Data.resetTimer(id: Long): Data = mapTimer(id) { it.copy(timer = ManualTimer()) }
+
+/** Puts the timers in the order of [ids]; ids not listed keep their place at the end. */
+fun Data.reorderTimers(ids: List<Long>): Data {
+    val pos = ids.withIndex().associate { (i, id) -> id to i }
+    return copy(timers = timers.sortedBy { pos[it.id] ?: Int.MAX_VALUE })
+}
+
+/** Ticks every running timer; returns `this` when no timer changed. */
+fun Data.tickTimers(now: Long): Data {
+    var changed = false
+    val next = timers.map {
+        val t = it.timer.tick(now)
+        if (t != it.timer) { changed = true; it.copy(timer = t) } else it
+    }
+    return if (changed) copy(timers = next) else this
+}
+
+/** True while any timer is running or paused, so the app stays on the Timer tab rules. */
+fun Data.hasActiveTimer(): Boolean =
+    timers.any { it.timer.phase == TimerPhase.RUNNING || it.timer.phase == TimerPhase.PAUSED }
 
 /** "m:ss" for a duration in ms, rounded up to whole seconds; minutes may pass 59 ("60:00"). */
 fun fmtClock(ms: Long): String {
@@ -366,7 +422,11 @@ fun Data.toJson(): String = JSONObject()
     .put("defaults", JSONObject().put("sets", defaults.sets).put("reps", defaults.reps)
         .apply { defaults.weight?.let { put("weight", it) } })
     .put("tickHours", tickHours)
-    .put("manualSeconds", manualSeconds)
+    .put("timers", JSONArray(timers.map { t ->
+        JSONObject().put("id", t.id).put("name", t.name).put("seconds", t.seconds)
+            .put("phase", t.timer.phase).put("endAt", t.timer.endAt)
+            .put("remainingMs", t.timer.remainingMs).put("totalMs", t.timer.totalMs)
+    }))
     .toString()
 
 /** Reads a weight field: old files hold JSON numbers, current files strings. Numbers keep their value. */
@@ -409,7 +469,20 @@ fun parseData(s: String): Data {
                 if (it.has("weight")) weightText(it.opt("weight")) else null)
         } ?: ExerciseDefaults(),
         tickHours = o.optInt("tickHours", DEFAULT_TICK_HOURS).takeIf { it > 0 } ?: DEFAULT_TICK_HOURS,
-        manualSeconds = coerceTimerSeconds(o.optInt("manualSeconds", DEFAULT_TIMER_SECONDS)),
+        // Older `manualSeconds` files are ignored: no timer is created from that field.
+        timers = o.optJSONArray("timers")?.objs()?.distinctBy { it.optLong("id") }?.take(MAX_TIMERS)?.map { t ->
+            CountdownTimer(
+                id = t.optLong("id"),
+                name = t.optString("name"),
+                seconds = coerceTimerSeconds(t.optInt("seconds", DEFAULT_TIMER_SECONDS)),
+                timer = ManualTimer(
+                    phase = t.optInt("phase", TimerPhase.IDLE).coerceIn(TimerPhase.IDLE, TimerPhase.DONE),
+                    endAt = t.optLong("endAt"),
+                    remainingMs = t.optLong("remainingMs").coerceAtLeast(0),
+                    totalMs = t.optLong("totalMs").coerceAtLeast(0),
+                ),
+            )
+        }.orEmpty(),
     )
 }
 

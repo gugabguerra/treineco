@@ -58,7 +58,8 @@ Click a screen to open it full size. Single screens are in
 - Hold exercises (plank, wall sit, …) store the seconds held per rep and the rep count; the card
   shows the hold as `0:30` with the sets under it.
 - A hold exercise's screen carries its countdown: start it, pause, resume or reset, and the phone
-  buzzes when the hold ends. Marking the exercise done interrupts the countdown.
+  buzzes when the hold ends, even in the background. Marking the exercise done or leaving the
+  screen interrupts the countdown.
 - A new exercise starts with the sets, reps and weight of the last strength exercise you added.
 - Hold the handle on the left of an exercise card, then drag, to reorder the plan; long-press a
   card to edit, clone, clone to another plan or delete the exercise. Clones start their own weight
@@ -85,8 +86,16 @@ Click a screen to open it full size. Single screens are in
 
 **Timer**
 
-- Timer tab: a manual countdown with minute and second wheels, a progress ring and pause, resume
-  and reset controls; it remembers the last duration you started and buzzes when it ends.
+- Timer tab: up to 10 countdown timers, each with an optional name and a duration picked with
+  minute and second wheels. Several can run at once; each card shows its time, progress, start,
+  pause, resume, reset, edit and delete controls, and *Time's up* when it ends. Hold the handle on
+  the left of a card, then drag, to reorder the timers. Add timers with the bottom-bar add button;
+  the button hides at 10 with a short notice. Timer state is saved with your data and survives
+  restarts.
+- A floating timer button on the Plans tab opens the Timer tab without covering the last exercise
+  or the undo toast.
+- Countdowns buzz through Android's alarm clock with alarm-usage vibration, so they also buzz when
+  the app is in the background; no notification or runtime permission is needed.
 
 **Progress**
 
@@ -100,7 +109,7 @@ Click a screen to open it full size. Single screens are in
 - Dark theme with `#7BC4FF` accents, glass-style cards, the Oxanium typeface, and a floating
   bottom bar with the add button built in.
 - Opens on the first plan unless it was completed within the auto-clear window; after 1 hour or
-  more away it returns to that opening plan, unless an exercise countdown or the manual timer is
+  more away it returns to that opening plan, unless an exercise hold countdown or any timer is
   running or paused. The selected plan card scrolls into view.
 - Settings: choose the app language — system default, English, Español, Français, Português
   (Portugal) or Português BR (Brazil) — without changing the phone's language. Numbers and dates
@@ -174,10 +183,13 @@ adb shell run-as gugabguerra.treineco cat files/gym.json > gym-backup.json
 
 ## Security notes
 
-The app's only permission is `VIBRATE` — a normal permission that lets countdown timers buzz when
-they end, granted at install with no prompt. It has no network access; your data never leaves the
-phone unless you export it yourself to a file you choose. It is not encrypted beyond Android's own
-app sandbox and device encryption. Details in [docs/SECURITY.md](docs/SECURITY.md).
+The app asks for `VIBRATE` plus exact-alarm access (`USE_EXACT_ALARM`, and `SCHEDULE_EXACT_ALARM`
+on Android 12 and below) so countdowns can buzz through an alarm-clock broadcast when the app is
+in the background. No notification and no runtime prompt are involved. A non-exported receiver is
+the only component that vibrates, and it never touches your data. It has no network access; your
+data never leaves the phone unless you export it yourself to a file you choose. It is not
+encrypted beyond Android's own app sandbox and device encryption. Details in
+[docs/SECURITY.md](docs/SECURITY.md).
 
 ## Version history
 
